@@ -73,6 +73,7 @@ machine-sega8 = { path = "crates/machine-sega8" }
 machine-megadrive = { path = "crates/machine-megadrive" }
 machine-gameboy = { path = "crates/machine-gameboy" }
 machine-max80 = { path = "crates/machine-max80" }
+machine-ql = { path = "crates/machine-ql" }
 machine-msx = { path = "crates/machine-msx" }
 machine-ti99 = { path = "crates/machine-ti99" }
 machine-bbc = { path = "crates/machine-bbc" }

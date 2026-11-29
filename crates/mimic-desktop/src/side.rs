@@ -165,14 +165,78 @@ fn buttons(strip: &mut Strip, x: usize, line: usize, s: &Slot, hits: &mut Vec<(u
     }
 }
 
+/// Rows above and below a button's face.
+const BUTTON_INSET: usize = 2;
+
+/// Draw a tape key's symbol centred in the button at `x0..x0 + w`: ▶ play,
+/// ● record, ■ stop, ◀◀ rewind (the panel's font has no such glyphs).
+fn tape_symbol(strip: &mut Strip, x0: usize, w: usize, key: TapeKey, colour: Rgb) {
+    let rows = strip.px.len() / 4 / strip.width;
+    let face = rows.saturating_sub(2 * BUTTON_INSET);
+    // The symbol's height: about half the face, odd for a sharp point.
+    let s = (face / 2).max(5) | 1;
+    let top = BUTTON_INSET + (face - s.min(face)) / 2;
+    let mut put = |x: usize, y: usize| {
+        if x < strip.width && y < rows {
+            let i = (y * strip.width + x) * 4;
+            strip.px[i..i + 3].copy_from_slice(&colour);
+        }
+    };
+    // A triangle `len` wide, pointing right or left, its back at `bx`.
+    let mut triangle = |bx: usize, len: usize, right: bool| {
+        for r in 0..s {
+            let dist = (2 * r + 1).abs_diff(s);
+            let n = (len * (s - dist)).div_ceil(s);
+            for c in 0..n {
+                put(if right { bx + c } else { bx + len - 1 - c }, top + r);
+            }
+        }
+    };
+    let cx = x0 + w / 2;
+    match key {
+        TapeKey::Play => {
+            let len = s * 7 / 8;
+            triangle(cx - len / 2, len, true);
+        }
+        TapeKey::Rewind => {
+            let len = s * 5 / 8;
+            triangle(cx - len, len, false);
+            triangle(cx, len, false);
+        }
+        TapeKey::Stop => {
+            let side = s * 7 / 8;
+            for r in 0..side {
+                for c in 0..side {
+                    put(cx - side / 2 + c, top + (s - side) / 2 + r);
+                }
+            }
+        }
+        TapeKey::Record => {
+            let rad = s as f64 / 2.0;
+            for r in 0..s {
+                for c in 0..s {
+                    let (dx, dy) = (c as f64 + 0.5 - rad, r as f64 + 0.5 - rad);
+                    if dx * dx + dy * dy <= rad * rad {
+                        put(cx - s / 2 + c, top + r);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A tape slot's keys, grey and without hit areas while it is empty.
 fn tape_buttons(strip: &mut Strip, x: usize, line: usize, s: &Slot, hits: &mut Vec<(usize, Hit)>) {
     let mut x = x;
+    let w = 3 * char_width(strip.size);
     for key in TapeKey::ALL {
-        let text = format!(" {} ", key.label());
-        let w = strip.text_width(&text);
-        strip.fill(x, x + w, 2, BUTTON);
-        strip.text(x, &text, if s.inserted { TEXT } else { DIM });
+        strip.fill(x, x + w, BUTTON_INSET, BUTTON);
+        let colour = match (s.inserted, key) {
+            (false, _) => DIM,
+            (true, TapeKey::Record) => ERROR,
+            (true, _) => TEXT,
+        };
+        tape_symbol(strip, x, w, key, colour);
         if s.inserted {
             let action = Action::Tape(s.id, key);
             hits.push((
@@ -335,6 +399,7 @@ pub fn extensions(kind: MediaKind) -> &'static [&'static str] {
             "hdv",
             "hfv",
             "mdr",
+            "mdv",
         ],
         MediaKind::Tape => &[
             "tap", "cas", "cdt", "tzx", "p", "81", "prg", "wav", "ptp", "uef", "kcc",
@@ -532,6 +597,34 @@ mod tests {
             .hits
             .iter()
             .any(|h| h.action == Action::Mount(8, MediaKind::Disk)));
+    }
+
+    /// The panel as a PNG in `target/` (to look at the symbols).
+    #[test]
+    #[ignore]
+    fn panel_picture() {
+        let slots = [
+            slot(0, "mdv1", Some("pacman.mdv")),
+            slot(1, "mdv2", None),
+            Slot {
+                kind: MediaKind::Tape,
+                ..slot(2, "cassette", Some("game.tap"))
+            },
+            Slot {
+                kind: MediaKind::Tape,
+                ..slot(3, "cassette 2", None)
+            },
+        ];
+        for (size, name) in [(SIZE, "panel"), (RasterHeight::Size24, "panel-24")] {
+            let p = render(&slots, true, 0, 16 * footer::height(size), size);
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../target/{name}.png"));
+            let f = std::fs::File::create(path).unwrap();
+            let h = p.rgba.len() as u32 / 4 / p.width;
+            let mut e = png::Encoder::new(std::io::BufWriter::new(f), p.width, h);
+            e.set_color(png::ColorType::Rgba);
+            e.write_header().unwrap().write_image_data(&p.rgba).unwrap();
+        }
     }
 
     #[test]

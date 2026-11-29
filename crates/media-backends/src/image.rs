@@ -265,8 +265,8 @@ pub fn kind_for(path: &Path) -> Option<MediaKind> {
         | "hfv" => Some(MediaKind::Disk),
         // Amiga hard disk images (A1200 IDE: with an RDB or one partition).
         "hdf" => Some(MediaKind::Disk),
-        // ZX Microdrive cartridges, TR-DOS disks.
-        "mdr" | "trd" => Some(MediaKind::Disk),
+        // ZX and QL Microdrive cartridges, TR-DOS disks.
+        "mdr" | "mdv" | "trd" => Some(MediaKind::Disk),
         // ImageDisk (Lobo MAX-80) and the TRS-80's formats.
         "imd" | "dmk" | "jv1" | "jv3" => Some(MediaKind::Disk),
         // Acorn DFS (BBC Micro): single- and double-sided; ADFS L (BBC

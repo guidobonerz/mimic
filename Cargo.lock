@@ -2313,6 +2313,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "machine-ql"
+version = "0.1.0"
+dependencies = [
+ "cpu-m68k",
+ "devices-input",
+ "drives-other",
+ "media",
+ "mimic-core",
+]
+
+[[package]]
 name = "machine-sega8"
 version = "0.1.0"
 dependencies = [
@@ -2609,6 +2620,7 @@ dependencies = [
  "machine-msx",
  "machine-nes",
  "machine-pet",
+ "machine-ql",
  "machine-sega8",
  "machine-sim6502",
  "machine-snes",
@@ -2673,6 +2685,7 @@ dependencies = [
  "machine-megadrive",
  "machine-msx",
  "machine-pet",
+ "machine-ql",
  "machine-snes",
  "machine-spectrum",
  "machine-ted",

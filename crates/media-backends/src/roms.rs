@@ -412,6 +412,12 @@ pub fn specs(machine: &str) -> &'static [RomSpec] {
         &["max80.e12", "max80", "maxrom13", "maxrom", "boot"],
         0x200,
     )];
+    // Sinclair QL: QDOS JS, JM or Minerva (48 KB each; one is enough).
+    const QL: &[RomSpec] = &[
+        optional("ql-js", &["ql-js", "js", "qljs"], 0xc000),
+        optional("ql-jm", &["ql-jm", "jm", "qljm"], 0xc000),
+        optional("minerva", &["minerva"], 0xc000),
+    ];
     // ZX Spectrum: one ROM per model (the 128K and +2 files hold both
     // 16 KB ROMs, the 128 editor first).
     const SPECTRUM: &[RomSpec] = &[
@@ -804,6 +810,7 @@ pub fn specs(machine: &str) -> &'static [RomSpec] {
         "zx81" => ZX81,
         "trs80" => TRS80,
         "max80" => MAX80,
+        "ql" => QL,
         "spectrum" => SPECTRUM,
         "vectrex" => VECTREX,
         "coleco" => COLECO,
@@ -846,6 +853,8 @@ fn folders(machine: &str) -> &'static [&'static str] {
         "zx81" => &["zx81", "sinclair"],
         "trs80" => &["trs80", "trs-80", "tandy"],
         "max80" => &["max80", "max-80", "lobo"],
+        // EightyOne's ROM set keeps the QL's next to the ZX81's.
+        "ql" => &["ql", "sinclair", "zx81"],
         "spectrum" => &["spectrum", "zxspectrum", "sinclair"],
         "coleco" => &["coleco", "colecovision"],
         "sega8" => &["sega8", "sms", "gg", "sega"],

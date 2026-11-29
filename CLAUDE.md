@@ -62,12 +62,12 @@ crates/
   chips-ultimate/  Ultimate 64 Elite II board (FPGA blocks its firmware talks to): ITU, SPI flash, overlay, U64 I/O page, SD card, USB host (hub, mass storage), Ethernet MAC and PHY, I2C/RTC/GCR and the rest, WiFi stub, the C64 side (DMA, stop/reset, ROM windows)
   chips-nintendo/  NES: PPU 2C02/2C07 with its palette, APU of the 2A03/2A07; SNES: S-PPU, S-DSP; Game Boy: picture unit, sound unit, timer
   drives-cbm/      IEC bus, 1541, 1571, 1581 (each with its own CPU), TCBM bus with the 1551
-  drives-other/    WD FD1771/FD1793 (TRS-80, TI-99/4A disk card, MSX, MAX-80; 5.25-inch and 8-inch rates), ATA/IDE hard disks (A1200), Amiga floppy (DF0–DF3, MFM), Atari SIO drives (810/1050), CPC FDC drives, Apple Disk II, Mac IWM + Sony 400K/800K drives, datasettes, Apple cassette, Spectrum cassette, MSX cassette, ZX Microdrives
+  drives-other/    WD FD1771/FD1793 (TRS-80, TI-99/4A disk card, MSX, MAX-80; 5.25-inch and 8-inch rates), ATA/IDE hard disks (A1200), Amiga floppy (DF0–DF3, MFM), Atari SIO drives (810/1050), CPC FDC drives, Apple Disk II, Mac IWM + Sony 400K/800K drives, datasettes, Apple cassette, Spectrum cassette, MSX cassette, ZX Microdrives, QL Microdrives
   devices-input/   Emulated input peripherals: joysticks, paddles, mice (1351, Amiga, AMX, Kempston), light pens, keypads
   devices-cartridge/ Expansion-port cartridges: C64 CRT types (banking, EasyFlash), VIC-20 and C16/Plus/4 ROM carts, MSX ROMs with the MegaROM schemes, battery RAM and the Konami SCC sound chip; the battery RAM (`.srm`) slot
   devices-net/     Devices that reach outside through mimic-core::host: Ultimate 64 command interface (UCI), WiC64, a virtual router (user-mode NAT for a machine's Ethernet frames)
   devices-printer/ Printers: Epson FX-80, NEC P6+ and ImageWriter models with page pictures, Commodore bus end, output through mimic-core::host
-  media/           Image formats: PRG, D64/D71/D81, T64/TAP, CRT, ADF(→MFM), ATR, XEX, CAS, DSK, DMK/JV1/JV3 and ImageDisk IMD (TRS-80, MAX-80), CDT/TZX and Spectrum TAP, Apple DSK/DO/PO(→GCR)/WOZ, Mac DSK/DiskCopy 4.2(→GCR), WAV, MDR, MSX CAS, Amiga HDF (RDB), punched-card decks (.deck/.crd/.chx)
+  media/           Image formats: PRG, D64/D71/D81, T64/TAP, CRT, ADF(→MFM), ATR, XEX, CAS, DSK, DMK/JV1/JV3 and ImageDisk IMD (TRS-80, MAX-80), CDT/TZX and Spectrum TAP, Apple DSK/DO/PO(→GCR)/WOZ, Mac DSK/DiskCopy 4.2(→GCR), WAV, MDR, QL MDV, MSX CAS, Amiga HDF (RDB), punched-card decks (.deck/.crd/.chx)
   media-backends/  Where media bytes come from: image file, copy-on-write overlay, host directory (as D64/D81, or as a FAT32 volume), real hardware
   mimic-input/       Host side: gamepads (gilrs), keyboard-as-joystick, mouse capture, mapping profiles
   mimic-profile/     Start profiles (profiles.yaml: settings + named machine setups) for the frontends
@@ -84,6 +84,7 @@ crates/
   machine-keypunch/ IBM 029 card punch: the user types card decks (picture: the card), read back by the IMSAI's card reader
   machine-gameboy/ Nintendo Game Boy (DMG) and Pocket as models (Phase 40): SM83, picture unit, sound unit and timer (`chips-nintendo::gbppu`/`gbapu`/`gbtimer`), MBC1/2/3/5 with battery RAM, serial port, optional boot ROM
   machine-max80/   Lobo MAX-80 (Phase 41): Z80B, 128 KB in four banked chunks, the movable 4 KB block (boot ROM, video and font RAM, keyboard, devices), HD46505 picture with the font in RAM, MB8876 floppy controller for 5.25-inch and 8-inch drives, PIO with the MSM5832 clock, beeper
+  machine-ql/      Sinclair QL (Phase 21): 68008 on the 68000 core with an 8-bit bus, ZX8301 (picture, contention), ZX8302 (clock, interrupts, IPC link, microdrive interface), the IPC as a model of its protocol (keyboard, BEEP sound, joysticks CTL1/CTL2); MDV1/MDV2 (`drives-other::qlmdv`)
   machine-megadrive/ Sega Mega Drive / Genesis (Phase 37): 68000 + Z80, VDP 315-5313 (`chips-sega::mdvdp`), YM2612 (`chips-yamaha`), SN76489, 3/6-button pads, SRAM/EEPROM, SSF2 mapper, TMSS
   machine-sega8/   Sega SG-1000, SG-1000 II, SC-3000, SC-3000H, Mark III, Master System 1/2 and Game Gear as models (Phase 36): TMS9918A or the SMS VDP, SN76489, YM2413, Sega/Codemasters mappers, 8255 PPI with the SC-3000 keyboard, cassette
   machine-msx/     MSX1 and MSX2 as models: slots, keyboard, joysticks, cassette, SVI-738 disk interface; MSX2 with V9938, memory mapper, sub ROM, RP5C01; C-BIOS or a user-supplied BIOS
@@ -178,7 +179,7 @@ cargo fmt --all
 python tools/check-deps.py                   # dependency direction (golden rules 1 and 10)
 ```
 
-**Current phase: 8** (open); Phases 10, 14–17, 20, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41 and 42 are in progress as well, Phases 1–7, 6b and 9 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
+**Current phase: 8** (open); Phases 10, 14–17, 20, 21, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41 and 42 are in progress as well, Phases 1–7, 6b and 9 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
 
 ## Coding conventions
 

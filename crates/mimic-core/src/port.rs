@@ -40,6 +40,9 @@ pub enum PortKind {
     /// ZX Spectrum joystick interfaces (Kempston, the Interface 2's two
     /// Sinclair ports, cursor): 9-pin Atari-style digital joystick.
     SpectrumJoy,
+    /// Sinclair QL CTL1/CTL2: a digital joystick whose lines the IPC reads
+    /// as keys (CTL1 the cursor keys and SPACE, CTL2 F1–F5).
+    QlJoy,
     /// TI-99/4A joystick port: 9-pin, two Atari-style digital joysticks on
     /// one connector, selected by the keyboard column lines.
     Ti99Joy,

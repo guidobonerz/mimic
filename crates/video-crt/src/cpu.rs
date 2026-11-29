@@ -71,6 +71,9 @@ impl Image {
 /// line counted as two screen lines) from the signal timing. A progressive
 /// signal at twice the TV line rate (above 24 kHz: 576p/480p, the MEGA65's
 /// VIC-IV) shows each line once and has twice the square-pixel clock.
+/// Above 33 kHz the signal is no TV raster any more but a computer
+/// monitor's (SVGA and up: the Logophor 16's 800 x 600 and 1024 x 768),
+/// whose pixels are square.
 pub fn pixel_aspect(frame: &FrameRef<'_>) -> f64 {
     let square_hz = match frame.signal.standard {
         VideoStandard::Pal => 14_750_000.0,
@@ -85,6 +88,9 @@ pub fn pixel_aspect(frame: &FrameRef<'_>) -> f64 {
     } else {
         0.0
     };
+    if line_hz > 33_000.0 {
+        return 1.0;
+    }
     match frame.signal.field {
         FieldParity::Progressive if line_hz > 24_000.0 => 2.0 * square_hz / pixel_hz,
         FieldParity::Progressive => square_hz / pixel_hz / 2.0,
@@ -585,6 +591,26 @@ mod tests {
         assert_eq!(h, 576);
         let ratio = f64::from(w) / f64::from(h);
         assert!((1.33..1.39).contains(&ratio), "{w} x {h}: {ratio}");
+    }
+
+    #[test]
+    fn monitor_timings_above_the_tv_rates_have_square_pixels() {
+        // The Logophor 16: 800 x 600 at 40 MHz, 1060 a line (37.7 kHz),
+        // and 1024 x 768 at 64 MHz, 1328 a line (48.2 kHz).
+        for (w, h, hz, total, lines) in [
+            (800, 600, 40_000_000, 1060, 628),
+            (1024, 768, 64_000_000, 1328, 806),
+        ] {
+            let px = vec![0u8; (w * h) as usize];
+            let mut f = frame(&px, w, h);
+            f.signal.pixel_clock_hz = hz;
+            f.signal.total_pixels = total;
+            f.signal.lines_per_field = lines;
+            f.signal.standard = VideoStandard::Ntsc;
+            assert_eq!(pixel_aspect(&f), 1.0);
+            let p = Profile::preset("lite").unwrap();
+            assert_eq!(output_size(&f, &p, 1), (w, h));
+        }
     }
 
     #[test]

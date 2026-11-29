@@ -246,16 +246,6 @@ pub enum TapeKey {
 impl TapeKey {
     pub const ALL: [TapeKey; 4] = [Self::Play, Self::Record, Self::Stop, Self::Rewind];
 
-    /// The button's label in the media panel.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Play => "Play",
-            Self::Record => "Rec",
-            Self::Stop => "Stop",
-            Self::Rewind => "Rew",
-        }
-    }
-
     fn command(self) -> &'static str {
         match self {
             Self::Play => "play",

@@ -21,6 +21,7 @@ fn joystick_port(kind: PortKind) -> bool {
             | PortKind::VectrexControl
             | PortKind::AppleGame
             | PortKind::SpectrumJoy
+            | PortKind::QlJoy
             | PortKind::Ti99Joy
             | PortKind::MsxJoy
             | PortKind::SegaJoy
@@ -179,6 +180,7 @@ pub fn registry() -> Registry {
     r.register(machine_zx81::entry());
     r.register(machine_trs80::entry());
     r.register(machine_max80::entry());
+    r.register(machine_ql::entry());
     r.register(machine_kc85::entry());
     r.register(machine_spectrum::entry());
     r.register(machine_coleco::entry());
