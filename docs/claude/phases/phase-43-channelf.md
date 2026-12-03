@@ -46,5 +46,5 @@ Timing facts taken: PAL 2.000 MHz, 128 clocks a line, 312 lines; NTSC 1.7897725 
 - The undefined opcodes and unmapped memory (`$FF`) follow no measurement.
 - Power-on leaves RAM, scratchpad and latches at 0 (not defined on hardware).
 - Debugger: no graphics view of the video RAM (`gfx_views`), no overlays; the ports are not a memory space (no watchpoints on them).
-- Not tried by hand: the desktop and web frontends (only `mimic-headless` with the stub). No picture in the README yet.
+- Not tried by hand: the web frontend (the desktop runs the demo, as the user reported on 2026-12-03). README gallery picture since 2026-12-03 (`docs/screenshots/videoplay.png`: the end picture of "TRSI Channel T", frame 9500 on the Videoplay, the 102 × 290 picture scaled to 648 × 486).
 - The user guide's PDFs are not rebuilt.

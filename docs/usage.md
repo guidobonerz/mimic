@@ -221,7 +221,7 @@ cargo run --release -p mimic-desktop -- --machine coleco --videoformat pal --car
 cargo run --release -p mimic-desktop -- --machine sega8 --cart spiel.sg
 cargo run --release -p mimic-desktop -- --machine megadrive --cart spiel.md   # Spielstände in spiel.srm daneben
 cargo run --release -p mimic-desktop -- --machine gameboy --cart spiel.gb   # Game Boy; Batterie-RAM in spiel.srm daneben
-cargo run --release -p mimic-desktop -- --machine channelf --cart spiel.bin   # Saba Videoplay; Cursortasten = Steuerknüppel, Leertaste/S drücken, W ziehen, Q/E drehen, 1–4 die Konsolentasten
+cargo run --release -p mimic-desktop -- --machine channelf --cart spiel.bin   # Saba Videoplay; Cursortasten = Steuerknüppel, Leertaste/S drücken, W ziehen, Q/E drehen, 1–4 die Konsolentasten; Module als rohes ROM-Image (`.bin`/`.chf`): bis 8 KB (Originalmodule, auch Maze, Hangman, Schach), 256 KB (Multimodul) oder Homebrew für das „Saba Module" bis 126 KB (flaches ROM ab `$0800`, Timer auf den Ports `$08`–`$0B`, Bankumschaltung auf Port `$0C`), z. B. die Demo „TRSI Channel T"
 cargo run --release -p mimic-desktop -- --machine max80 --disk ldos.dsk   # Lobo MAX-80; weitere --disk füllen die Laufwerke 1 bis 3
 cargo run --release -p mimic-desktop -- --machine ql   # Sinclair QL; F1 drücken, dann SuperBASIC
 cargo run --release -p mimic-desktop -- --machine sega8 --model sc3000 --cart basic.sc --tape programm.wav

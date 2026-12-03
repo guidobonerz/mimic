@@ -83,6 +83,9 @@ Power-on screens and desktops from the emulator itself (`mimic-headless --snapsh
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/md-flashback.png" alt="Sega Mega Drive: Flashback"><br><b>Sega Mega Drive</b><br><i>Flashback</i></td>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/gameboy.png" alt="Nintendo Game Boy: dmg-acid2"><br><b>Nintendo Game Boy</b><br>The test picture <i>dmg-acid2</i></td>
 </tr>
+<tr>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/videoplay.png" alt="Saba Videoplay: the demo TRSI Channel T"><br><b>Saba Videoplay</b><br>The demo <i>TRSI Channel T</i></td>
+</tr>
 </table>
 
 ## Test overview
@@ -213,7 +216,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | Sega SG-1000 / SC-3000 | `machine-sega8` | SG-1000, SG-1000 II, SC-3000, SC-3000H; NTSC, PAL | own test cartridge: picture, pads, PAUSE, keyboard, typing, cassette record/play; no real game or BASIC tried yet | 50 % |
 | Sega Mega Drive / Genesis | `machine-megadrive` | Mega Drive / Genesis; NTSC, PAL; Japan, USA, Europe; TMSS optional | own 68000 test cartridge: picture, sprites, Z80 + YM2612 note, PSG, 3/6-button pads, SRAM, EEPROM, SSF2 mapper, TMSS; one game (Flashback) runs its intro to the title menu | 35 % |
 | Nintendo Game Boy | `machine-gameboy` | Game Boy (DMG), Game Boy Pocket; boot ROM optional | blargg's CPU and timing tests, dmg-acid2 and the mooneye suite pass; MBC1/2/3/5 with battery RAM; stereo sound; no real game tried yet, no Game Boy Color | 50 % |
-| Saba Videoplay / Fairchild Channel F | `machine-channelf` | Saba Videoplay, Videoplay 2 (PAL); Channel F, Channel F System II (NTSC) | F8 CPU with own tests; own stub BIOS and test cartridge: picture, tones, hand controllers, console buttons, the RAM cartridges, Schach's RAM and lamp, the multi-cartridge; the real BIOS shows its prompt on all four models and starts its built-in game; no cartridge of a real game tried yet | 45 % |
+| Saba Videoplay / Fairchild Channel F | `machine-channelf` | Saba Videoplay, Videoplay 2 (PAL); Channel F, Channel F System II (NTSC) | F8 CPU with own tests; own stub BIOS and test cartridge: picture, tones, hand controllers, console buttons, the RAM cartridges, Schach's RAM and lamp, the multi-cartridge, flat homebrew images, the 3853's timer, the Saba Module's timer and bank latch; the real BIOS shows its prompt on all four models and starts its built-in game; the demo "TRSI Channel T" runs; no cartridge of a commercial game tried yet | 45 % |
 | Sega Master System / Game Gear | `machine-sega8` | Mark III, Master System, Master System 2, Game Gear; NTSC, PAL; YM2413 FM | own mode-4 test cartridge: picture, sprites, pads, PAUSE/RESET, mappers, BIOS hand-over, FM detection; three Master System games (Sonic the Hedgehog, Shinobi, Phantasy Star) run their demos, one Game Gear game (Asterix and the Great Rescue) plays into its first level | 40 % |
 | MSX (MSX1, MSX2) | `machine-msx` | NTSC, PAL | C-BIOS boots (MSX1 and MSX2) and starts cartridges; MSX BASIC 1.0 and 2.0 start; MSX2 with the V9938 (all modes, sprite mode 2, commands), memory mapper, sub ROM and clock; Konami, Konami SCC (with its sound chip), ASCII 8/16 MegaROM schemes, battery RAM; cassette (CAS, play and record), disks with the SVI-738 interface; one cartridge, one cassette and two disk games (one of them MSX2) run | 70 % |
 | Robotron KC85 | `machine-kc85` | KC85/2, /3, /4, /5 | all boot to CAOS with real ROMs; picture, keyboard, sound, cassette loading (KC-TAP, KCC), ROM and RAM modules, the D004 floppy unit (own Z80, U8272, two drives, boots its loader from disc); no saving to tape, no real software or system discs tried | 60 % |
