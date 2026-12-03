@@ -1,5 +1,5 @@
 // CRT stage, GPU path. Same model as the CPU path (src/cpu.rs, step by
-// step): curvature, linear horizontal resampling, scanlines whose beam
+// step): curvature with a soft, round-cornered edge of the picture, linear horizontal resampling, scanlines whose beam
 // width follows brightness, bloom from a fixed 7-tap glow, tint, phosphor
 // mask in screen pixels, vignette, output gamma, and persistence against
 // the previous output. Drawn as one full-screen triangle into a target
@@ -98,22 +98,32 @@ fn mask(p: vec2<f32>) -> vec3<f32> {
     return m * (gap / (1.0 - s / 3.0));
 }
 
+// How much of the picture the curved position c (-1..1) still shows: 1
+// inside, falling smoothly to 0 across the picture's edge, whose corners
+// are rounded (EDGE in cpu.rs).
+fn edge(c: vec2<f32>) -> f32 {
+    let half = params.out_size * 0.5;
+    let r = 0.03 * params.out_size.y;
+    let q = abs(c) * half - half + vec2<f32>(r);
+    let d = r - (length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0));
+    let t = clamp((d + 1.0) / 1.5, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let screen = in.position.xy - params.origin;
     var p = screen;
     var c = p * 2.0 / params.out_size - 1.0;
     var lit = vec3<f32>(0.0);
-    var visible = true;
+    var cover = 1.0;
     let k = clamp(params.curvature, 0.0, 0.25);
     if (k > 0.0) {
         c = c * ((1.0 + k * dot(c, c)) / (1.0 + k));
-        if (abs(c.x) > 1.0 || abs(c.y) > 1.0) {
-            visible = false;
-        }
+        cover = edge(c);
         p = (c + 1.0) * 0.5 * params.out_size;
     }
-    if (visible) {
+    if (cover > 0.0) {
         let scale_y = params.out_size.y / params.src_size.y;
         let ly = p.y / scale_y;
         let sy = i32(floor(ly));
@@ -144,6 +154,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         if (vignette > 0.0) {
             lit = lit * max(1.0 - vignette * 0.5 * dot(c, c), 0.0);
         }
+        lit = lit * cover;
     }
     var out = pow(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / max(params.gamma, 0.01)));
     let keep = clamp(params.persistence, 0.0, 1.0);

@@ -411,7 +411,7 @@ pub fn extensions(kind: MediaKind) -> &'static [&'static str] {
         ],
         MediaKind::Cartridge => &[
             "crt", "car", "a26", "vec", "bin", "rom", "col", "nes", "sfc", "smc", "sg", "sc",
-            "sms", "gg", "md", "gen", "smd", "gb",
+            "sms", "gg", "md", "gen", "smd", "gb", "chf",
         ],
     }
 }

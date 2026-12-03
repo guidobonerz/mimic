@@ -104,6 +104,7 @@ Größe** erkannt.
 | `msx/` (`msx1/`) | MSX | ein MSX1-BIOS mit BASIC (32 KB; Name beginnt mit `msx-bios`, `msxbios`, `msx.rom`, `msx1` oder `bios`) oder das freie C-BIOS: `python tools/fetch_cbios.py` lädt es in diesen Ordner (`cbios_main_msx1_eu.rom` und das Logo-ROM; startet Module, hat kein BASIC). Ein echtes BIOS hat Vorrang; jede 32-KB-Datei, deren Name mit `msx` beginnt, gilt als solches. Optional `svi-738_disk.rom` (16 KB) für die Diskettenlaufwerke. Ohne ROM läuft mit `--option roms=stub` ein eigenes Mini-BIOS, das Module mit „AB“-Kopf direkt startet. Für das MSX2 (`--model msx2`): Haupt-ROM (32 KB, Name beginnt mit `msx2-bios`, `msx2-main` oder `msx2 `) und Sub-ROM (16 KB, `msx2-sub`, `msx2-ext` oder `msx2 `, etwa `MSX2 Extension … .rom`), oder die MSX2-ROMs von C-BIOS (holt dasselbe Skript). Abbilder mit einem 7 Byte langen BSAVE-Kopf davor (16391 statt 16384 Bytes, bei MSX-Dumps verbreitet) werden ohne ihn geladen. Das Sub-ROM von C-BIOS passt nur zu dessen Haupt-ROM |
 | `kc85/` (`kc/`) | Robotron KC85 | CAOS je Modell und BASIC, unter den Namen des ROM-Satzes von KCemu: KC85/2 `hc900.852` (8 KB); KC85/3 `caos__e0.853` und `basic_c0.853` (je 8 KB); KC85/4 `caos__e0.854` (8 KB), `caos__c0.854` (4 KB) und `basic_c0.854` (8 KB); KC85/5 `caos__e0.855`, `caos__c0.855` (je 8 KB) und `basic_c0.855` (32 KB: BASIC und die USER-ROM-Segmente). Optional die ROM-Module `m006.rom` (16 KB), `m012.rom`, `m026.rom`, `m027.rom` (je 8 KB), `m033.rom` (16 KB) und für die Floppy D004 deren ROM 2.0 `floppy20.rom` (8 KB). Ohne ROM läuft mit `--option roms=stub` ein eigenes Testprogramm |
 | `gameboy/` (`gb/`, `dmg/`) | Nintendo Game Boy | optional das Boot-ROM `dmg_boot.bin` (256 Byte; auch `gb_bios`, `dmg_rom`, `boot`); ohne es startet die Maschine in dem Zustand, den das Boot-ROM hinterlässt |
+| `channelf/` (`videoplay/`, `saba/`, `fairchild/`) | Saba Videoplay / Fairchild Channel F | die zwei BIOS-ROMs zu je 1 KB: `sl90025` (oder `sl31253`, das ROM des ersten Channel F) und `sl31254`; ohne BIOS läuft mit `--option roms=stub` ein eigenes Mini-BIOS, das Module mit `$55` am Anfang direkt startet (Spiele, die BIOS-Routinen aufrufen, brauchen das echte BIOS) |
 | `max80/` (`max-80/`, `lobo/`) | Lobo MAX-80 | das Boot-ROM `max80.e12` (512 Byte; auch `maxrom13`, `boot`) |
 | `ql/` (`sinclair/`, `zx81/`) | Sinclair QL | QDOS `ql_js.rom` oder `ql_jm.rom`, oder Minerva (`minerva*.bin`/`.rom`, z. B. `Minerva_1.98a1.bin`; je 48 KB; eines genügt, Auswahl mit `--option rom=js\|jm\|minerva`) |
 | `ti99/` | TI-99/4A | Konsolen-ROM `994AROM.BIN` (8 KB) und GROM 0–2 `994AGROM.BIN` (24 KB), optional das DSR-ROM des Diskettencontrollers `DISK.BIN` (8 KB) und das Sprach-ROM `SPCHROM.BIN` (32 KB); ohne sie läuft mit `--option roms=stub` ein eigenes Mini-ROM (nur ein Testbild, kein BASIC) |
@@ -142,6 +143,7 @@ Programm statt der echten ROMs, nur für Tests.
 | `coleco` | ColecoVision | – (`--videoformat`: `ntsc` Standard, TMS9918A; `pal` TMS9929A) |
 | `megadrive` | Sega Mega Drive / Genesis | `megadrive` (`--videoformat ntsc\|pal`; Standard nach `--option region`) |
 | `gameboy` | Nintendo Game Boy | `dmg` (Standard), `pocket` (Game Boy Pocket: graue Anzeige) |
+| `channelf` | Saba Videoplay / Fairchild Channel F | `videoplay` (Standard, PAL), `videoplay2` (PAL), `channelf`, `channelf2` (NTSC) |
 | `max80` | Lobo MAX-80 | `max80` (einziges Modell) |
 | `ql` | Sinclair QL | `ql` (einziges Modell) |
 | `sega8` | Sega SG-1000 / SC-3000 / Master System / Game Gear | `sg1000` (Standard), `sg1000ii`, `sc3000`, `sc3000h` (`--videoformat`: `ntsc` Standard, TMS9918A; `pal` TMS9929A); `mark3`, `sms`, `sms2` (`--videoformat ntsc\|pal`), `gg` (Game Gear) |
@@ -219,6 +221,7 @@ cargo run --release -p mimic-desktop -- --machine coleco --videoformat pal --car
 cargo run --release -p mimic-desktop -- --machine sega8 --cart spiel.sg
 cargo run --release -p mimic-desktop -- --machine megadrive --cart spiel.md   # Spielstände in spiel.srm daneben
 cargo run --release -p mimic-desktop -- --machine gameboy --cart spiel.gb   # Game Boy; Batterie-RAM in spiel.srm daneben
+cargo run --release -p mimic-desktop -- --machine channelf --cart spiel.bin   # Saba Videoplay; Cursortasten = Steuerknüppel, Leertaste/S drücken, W ziehen, Q/E drehen, 1–4 die Konsolentasten
 cargo run --release -p mimic-desktop -- --machine max80 --disk ldos.dsk   # Lobo MAX-80; weitere --disk füllen die Laufwerke 1 bis 3
 cargo run --release -p mimic-desktop -- --machine ql   # Sinclair QL; F1 drücken, dann SuperBASIC
 cargo run --release -p mimic-desktop -- --machine sega8 --model sc3000 --cart basic.sc --tape programm.wav

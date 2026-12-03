@@ -915,6 +915,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpu-f8"
+version = "0.1.0"
+dependencies = [
+ "mimic-core",
+]
+
+[[package]]
 name = "cpu-m68k"
 version = "0.1.0"
 dependencies = [
@@ -2146,6 +2153,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "machine-channelf"
+version = "0.1.0"
+dependencies = [
+ "cpu-f8",
+ "devices-cartridge",
+ "mimic-core",
+]
+
+[[package]]
 name = "machine-coleco"
 version = "0.1.0"
 dependencies = [
@@ -2606,6 +2622,7 @@ dependencies = [
  "machine-bbc",
  "machine-c128",
  "machine-c64",
+ "machine-channelf",
  "machine-coleco",
  "machine-cpc",
  "machine-gameboy",

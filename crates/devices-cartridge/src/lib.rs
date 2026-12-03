@@ -5,7 +5,8 @@
 //! the ColecoVision's plain and MegaCart cartridges ([`coleco`]) and the
 //! NES cartridges with their mappers ([`nes`]) and the MSX's plain ROMs
 //! and MegaROM schemes ([`msx`]) with the Konami SCC sound chip ([`scc`]) and the Game Boy's cartridges
-//! with their bank controllers ([`gameboy`]).
+//! with their bank controllers ([`gameboy`]) and the Channel F's
+//! Videocarts ([`channelf`]).
 //! Machines plug a
 //! [`slot::CartSlot`] into their memory map; the images come from CRT files
 //! (or raw ROM dumps) through the media layer.
@@ -16,6 +17,7 @@ pub mod atari;
 pub mod atari2600;
 pub mod banked;
 pub mod c128;
+pub mod channelf;
 pub mod coleco;
 pub mod easyflash;
 pub mod expansion;

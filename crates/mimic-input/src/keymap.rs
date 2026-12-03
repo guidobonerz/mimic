@@ -953,6 +953,27 @@ pub static GAMEBOY: Keymap = Keymap {
     entries: NES_POSITIONAL,
 };
 
+/// Channel F / Saba Videoplay: the console's buttons 1–4 (machine keys
+/// 0–3, see `machine-channelf::keys`) on the digits 1–4, and what the hand
+/// controller does besides its four directions (machine keys 4–7): Q and
+/// E twist it counter-clockwise and clockwise, W pulls it up, S pushes it
+/// down; the directions are the joystick (cursor keys, Space also pushes).
+const CHANNELF_POSITIONAL: &[(&str, &[u16])] = &[
+    ("Digit1", &[0]),
+    ("Digit2", &[1]),
+    ("Digit3", &[2]),
+    ("Digit4", &[3]),
+    ("KeyQ", &[4]),
+    ("KeyE", &[5]),
+    ("KeyW", &[6]),
+    ("KeyS", &[7]),
+];
+
+pub static CHANNELF: Keymap = Keymap {
+    machine: "channelf",
+    entries: CHANNELF_POSITIONAL,
+};
+
 /// SNES: controller 1's buttons (machine keys 0-7 = B A Select Start Y X
 /// L R, see `machine-snes::keys`): Z = B, X = A, A = Y, S = X, Q = L,
 /// W = R, right Shift = Select, Enter = Start; the cross is the joystick
@@ -2252,6 +2273,7 @@ pub fn positional(machine: &str) -> Option<&'static Keymap> {
         "mega65" => Some(&MEGA65),
         "nes" => Some(&NES),
         "gameboy" => Some(&GAMEBOY),
+        "channelf" => Some(&CHANNELF),
         "snes" => Some(&SNES),
         "vectrex" => Some(&VECTREX),
         "cpc" => Some(&CPC),

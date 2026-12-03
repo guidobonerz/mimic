@@ -29,6 +29,7 @@ machine-coleco.workspace = true
 machine-sega8.workspace = true
 machine-megadrive.workspace = true
 machine-gameboy.workspace = true
+machine-channelf.workspace = true
 machine-max80.workspace = true
 machine-ql.workspace = true
 machine-msx.workspace = true

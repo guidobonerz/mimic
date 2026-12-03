@@ -44,6 +44,7 @@ crates/
   cpu-arm/         Acorn ARM2 (26-bit, Archimedes)
   cpu-8080/        Intel 8080A (IMSAI 8080), machine cycles reported with their status word
   cpu-sm83/        Sharp SM83 / LR35902 (Game Boy): every machine cycle reported to the bus as read, write or idle
+  cpu-f8/          Fairchild F8 (3850 with scratchpad and ISAR, the address registers PC0/PC1/DC0/DC1; Channel F, Saba Videoplay): short and long cycles reported to the bus
   cpu-tms9900/     TI TMS9900 (TI-99/4A): workspace registers in memory, CRU, wait states from the bus
   cpu-rv32/        RISC-V RV32IM + Zicsr, machine mode (the Ultimate 64 Elite II board's rvlite soft CPU)
   cpu-ada/         Ada, the 16-bit RISC CPU of the fictional Logophor 16 (Phase 31)
@@ -64,7 +65,7 @@ crates/
   drives-cbm/      IEC bus, 1541, 1571, 1581 (each with its own CPU), TCBM bus with the 1551
   drives-other/    WD FD1771/FD1793 (TRS-80, TI-99/4A disk card, MSX, MAX-80; 5.25-inch and 8-inch rates), ATA/IDE hard disks (A1200), Amiga floppy (DF0–DF3, MFM), Atari SIO drives (810/1050), CPC FDC drives, Apple Disk II, Mac IWM + Sony 400K/800K drives, datasettes, Apple cassette, Spectrum cassette, MSX cassette, ZX Microdrives, QL Microdrives
   devices-input/   Emulated input peripherals: joysticks, paddles, mice (1351, Amiga, AMX, Kempston), light pens, keypads
-  devices-cartridge/ Expansion-port cartridges: C64 CRT types (banking, EasyFlash), VIC-20 and C16/Plus/4 ROM carts, MSX ROMs with the MegaROM schemes, battery RAM and the Konami SCC sound chip; the battery RAM (`.srm`) slot
+  devices-cartridge/ Expansion-port cartridges: C64 CRT types (banking, EasyFlash), VIC-20 and C16/Plus/4 ROM carts, MSX ROMs with the MegaROM schemes, battery RAM and the Konami SCC sound chip, Channel F Videocarts (2102 RAM, Schach, multi-cartridge); the battery RAM (`.srm`) slot
   devices-net/     Devices that reach outside through mimic-core::host: Ultimate 64 command interface (UCI), WiC64, a virtual router (user-mode NAT for a machine's Ethernet frames)
   devices-printer/ Printers: Epson FX-80, NEC P6+ and ImageWriter models with page pictures, Commodore bus end, output through mimic-core::host
   media/           Image formats: PRG, D64/D71/D81, T64/TAP, CRT, ADF(→MFM), ATR, XEX, CAS, DSK, DMK/JV1/JV3 and ImageDisk IMD (TRS-80, MAX-80), CDT/TZX and Spectrum TAP, Apple DSK/DO/PO(→GCR)/WOZ, Mac DSK/DiskCopy 4.2(→GCR), WAV, MDR, QL MDV, MSX CAS, Amiga HDF (RDB), punched-card decks (.deck/.crd/.chx)
@@ -83,6 +84,7 @@ crates/
   machine-imsai/   IMSAI 8080: the picture is the front panel (clickable paddles, lamps by bus duty), serial terminal as second screen; card reader
   machine-keypunch/ IBM 029 card punch: the user types card decks (picture: the card), read back by the IMSAI's card reader
   machine-gameboy/ Nintendo Game Boy (DMG) and Pocket as models (Phase 40): SM83, picture unit, sound unit and timer (`chips-nintendo::gbppu`/`gbapu`/`gbtimer`), MBC1/2/3/5 with battery RAM, serial port, optional boot ROM
+  machine-channelf/ Saba Videoplay, Videoplay 2, Fairchild Channel F and System II as models (Phase 43): F8, video RAM of 128 × 64 cells behind I/O ports, three tones, hand controllers, Videocarts (`devices-cartridge::channelf`); own stub BIOS without the real one
   machine-max80/   Lobo MAX-80 (Phase 41): Z80B, 128 KB in four banked chunks, the movable 4 KB block (boot ROM, video and font RAM, keyboard, devices), HD46505 picture with the font in RAM, MB8876 floppy controller for 5.25-inch and 8-inch drives, PIO with the MSM5832 clock, beeper
   machine-ql/      Sinclair QL (Phase 21): 68008 on the 68000 core with an 8-bit bus, ZX8301 (picture, contention), ZX8302 (clock, interrupts, IPC link, microdrive interface), the IPC as a model of its protocol (keyboard, BEEP sound, joysticks CTL1/CTL2); MDV1/MDV2 (`drives-other::qlmdv`)
   machine-megadrive/ Sega Mega Drive / Genesis (Phase 37): 68000 + Z80, VDP 315-5313 (`chips-sega::mdvdp`), YM2612 (`chips-yamaha`), SN76489, 3/6-button pads, SRAM/EEPROM, SSF2 mapper, TMSS
@@ -179,7 +181,7 @@ cargo fmt --all
 python tools/check-deps.py                   # dependency direction (golden rules 1 and 10)
 ```
 
-**Current phase: 8** (open); Phases 10, 14–17, 20, 21, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41 and 42 are in progress as well, Phases 1–7, 6b and 9 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
+**Current phase: 8** (open); Phases 10, 14–17, 20, 21, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41, 42 and 43 are in progress as well, Phases 1–7, 6b and 9 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
 
 ## Coding conventions
 

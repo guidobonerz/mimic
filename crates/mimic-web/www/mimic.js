@@ -463,6 +463,17 @@ vec3 mask(vec2 p) {
   return m * (gap / (1.0 - s / 3.0));
 }
 
+// How much of the picture the curved position c still shows: 1 inside,
+// falling smoothly to 0 across the round-cornered edge (EDGE in cpu.rs).
+float edge(vec2 c, vec2 out_size) {
+  vec2 half_size = out_size * 0.5;
+  float r = 0.03 * out_size.y;
+  vec2 q = abs(c) * half_size - half_size + vec2(r);
+  float d = r - (length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0));
+  float t = clamp((d + 1.0) / 1.5, 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
 void main() {
   vec2 src_size = u[0].xy, out_size = u[0].zw;
   // Rows top-down, as in the WGSL version.
@@ -470,14 +481,14 @@ void main() {
   vec2 p = screen;
   vec2 c = p * 2.0 / out_size - 1.0;
   vec3 lit = vec3(0.0);
-  bool visible = true;
+  float cover = 1.0;
   float k = clamp(u[4].x, 0.0, 0.25);
   if (k > 0.0) {
     c = c * ((1.0 + k * dot(c, c)) / (1.0 + k));
-    if (abs(c.x) > 1.0 || abs(c.y) > 1.0) visible = false;
+    cover = edge(c, out_size);
     p = (c + 1.0) * 0.5 * out_size;
   }
-  if (visible) {
+  if (cover > 0.0) {
     float scale_y = out_size.y / src_size.y;
     float ly = p.y / scale_y;
     int sy = int(floor(ly));
@@ -502,6 +513,7 @@ void main() {
     lit = lit * u[1].xyz * mask(screen);
     float vignette = clamp(u[4].y, 0.0, 1.0);
     if (vignette > 0.0) lit = lit * max(1.0 - vignette * 0.5 * dot(c, c), 0.0);
+    lit = lit * cover;
   }
   vec3 o = pow(clamp(lit, vec3(0.0), vec3(1.0)), vec3(1.0 / max(u[2].x, 0.01)));
   float keep = clamp(u[2].y, 0.0, 1.0);

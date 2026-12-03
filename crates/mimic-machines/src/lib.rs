@@ -187,6 +187,7 @@ pub fn registry() -> Registry {
     r.register(machine_sega8::entry());
     r.register(machine_megadrive::entry());
     r.register(machine_gameboy::entry());
+    r.register(machine_channelf::entry());
     r.register(machine_msx::entry());
     r.register(machine_ti99::entry());
     r.register(machine_bbc::entry());

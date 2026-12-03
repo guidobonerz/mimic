@@ -16,7 +16,11 @@
 //! 1. **Curvature** (`curvature` k): the screen position `c` in −1…1 is
 //!    moved outward, `c · (1 + k·|c|²) / (1 + k)`: the middle of each
 //!    edge stays, the picture bulges, the corners fall off the glass
-//!    (black).
+//!    (black). The picture's edge is soft and its corners are round
+//!    ([`edge_cover`]): with `d` the distance in output pixels from a
+//!    rectangle with corners of radius 3 % of the height, the picture
+//!    fades by a smooth step from full at `d` = 0.5 inside to nothing at
+//!    1 outside, in linear light before the gamma.
 //! 2. **Beam**: the field line under the (curved) position, linearly
 //!    resampled along the line; the beam is narrower for dark colours, so
 //!    `scanlines` darkens the gap between lines more for dark pixels.
@@ -343,7 +347,7 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
             let cy2 = screen(oy, hf).powi(2);
             let cells = out_row.as_chunks_mut::<3>().0.iter_mut().zip(&flat_cols);
             for (ox, (out, &(col, cx2))) in cells.enumerate() {
-                *out = stage.shade(col, sy, offset, cx2 + cy2, mask(ox));
+                *out = stage.shade(col, sy, offset, cx2 + cy2, 1.0, mask(ox));
             }
         } else {
             let cy = screen(oy, hf);
@@ -351,7 +355,8 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
                 let cx = screen(ox as u32, wf);
                 let f = (1.0 + curvature * (cx * cx + cy * cy)) / (1.0 + curvature);
                 let c = [cx * f, cy * f];
-                if c[0].abs() > 1.0 || c[1].abs() > 1.0 {
+                let cover = edge_cover(c, wf as f32, hf as f32);
+                if cover <= 0.0 {
                     out.fill(lut[0]);
                     continue;
                 }
@@ -359,12 +364,29 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
                 let fy = f64::from((c[1] + 1.0) * 0.5) * hf;
                 let (sy, offset) = line(fy);
                 let r2 = c[0] * c[0] + c[1] * c[1];
-                *out = stage.shade(column(fx), sy, offset, r2, mask(ox));
+                *out = stage.shade(column(fx), sy, offset, r2, cover, mask(ox));
             }
         }
     };
     for_rows(&mut rgb, out_w * 3, draw_row);
     Image { width, height, rgb }
+}
+
+/// The corner radius of a curved picture's edge, as a part of its height.
+const EDGE_RADIUS: f32 = 0.03;
+
+/// How much of the picture the curved screen position `c` (−1…1) still
+/// shows on an output of `w` × `h` pixels: 1 inside, falling smoothly to 0
+/// across the round-cornered edge (step 1 of the module doc).
+#[inline(always)]
+fn edge_cover(c: [f32; 2], w: f32, h: f32) -> f32 {
+    let r = EDGE_RADIUS * h;
+    let qx = c[0].abs() * w * 0.5 - w * 0.5 + r;
+    let qy = c[1].abs() * h * 0.5 - h * 0.5 + r;
+    let (ox, oy) = (qx.max(0.0), qy.max(0.0));
+    let d = r - ((ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0));
+    let t = ((d + 1.0) / 1.5).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Run `draw(row index, row bytes)` over every row. Rows are independent,
@@ -427,7 +449,8 @@ struct Stage<'a> {
 
 impl Stage<'_> {
     /// `col` = (x0, x1, weight of x1) on field line `sy`; `offset` inside
-    /// the line (0 centre, 1 gap); `r2` = |c|² of the screen position.
+    /// the line (0 centre, 1 gap); `r2` = |c|² of the screen position;
+    /// `cover` how much of the picture shows there (its soft edge).
     #[inline(always)]
     fn shade(
         &self,
@@ -435,6 +458,7 @@ impl Stage<'_> {
         sy: usize,
         offset: f32,
         r2: f32,
+        cover: f32,
         mask: Option<[f32; 3]>,
     ) -> [u8; 3] {
         let (x0, x1, t) = col;
@@ -472,6 +496,11 @@ impl Stage<'_> {
             let vig = (1.0 - self.vignette * 0.5 * r2).max(0.0);
             for x in &mut v {
                 *x *= vig;
+            }
+        }
+        if cover < 1.0 {
+            for x in &mut v {
+                *x *= cover;
             }
         }
         v.map(|x| self.lut[round_u8(x)])
@@ -758,6 +787,38 @@ mod tests {
         let img = render(&f, &p, 2);
         let row_of = |x: u32| (0..48).find(|&y| img.pixel(x, y)[0] > 128).unwrap();
         assert!(row_of(8) > row_of(32), "{} {}", row_of(8), row_of(32));
+    }
+
+    #[test]
+    fn a_curved_picture_has_a_soft_edge_and_round_corners() {
+        let px = vec![1u8; 64 * 48];
+        let f = frame(&px, 64, 48);
+        let mut p = raw();
+        p.curvature = 0.08;
+        let img = render(&f, &p, 8);
+        // Along a row near the top the edge passes through greys: no step
+        // from black to white.
+        let y = 6;
+        let row: Vec<u8> = (0..img.width).map(|x| img.pixel(x, y)[0]).collect();
+        let first = row.iter().position(|v| *v > 0).unwrap();
+        let full = row.iter().position(|v| *v == 255).unwrap();
+        assert!(first > 0 && full - first >= 2, "{first} {full}");
+        assert!(row[first..full].windows(2).all(|w| w[0] <= w[1]));
+        assert!(row[first] < 128 && row[full - 1] > 64);
+        // The middle of the picture and of its edges is untouched.
+        assert_eq!(img.pixel(256, 192), [255; 3]);
+        assert_eq!(img.pixel(0, 192), [255; 3]);
+        assert_eq!(img.pixel(256, 0), [255; 3]);
+        // The corner is round: on the diagonal the picture begins later
+        // than where a square corner would.
+        assert_eq!(edge_cover([0.99, 0.99], 512.0, 384.0), 0.0);
+        assert_eq!(edge_cover([0.99, 0.5], 512.0, 384.0), 1.0);
+        assert_eq!(edge_cover([0.0, 0.0], 512.0, 384.0), 1.0);
+        assert_eq!(edge_cover([1.02, 0.0], 512.0, 384.0), 0.0);
+        // A flat picture keeps every pixel.
+        p.curvature = 0.0;
+        let img = render(&f, &p, 2);
+        assert_eq!(img.pixel(0, 0), [255; 3]);
     }
 
     #[test]

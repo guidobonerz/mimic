@@ -572,6 +572,15 @@ pub fn specs(machine: &str) -> &'static [RomSpec] {
         ],
         0x100,
     )];
+    // Channel F / Saba Videoplay: two PSU ROMs of 1 KB; the first is
+    // SL31253 (the first Channel F) or SL90025 (the later machines), the
+    // machine takes either. All optional here: the machine reports what
+    // is missing, and runs without them on its stub (roms=stub).
+    const CHANNELF: &[RomSpec] = &[
+        optional("sl90025", &["sl90025"], 0x400),
+        optional("sl31253", &["sl31253"], 0x400),
+        optional("sl31254", &["sl31254"], 0x400),
+    ];
     const COLECO: &[RomSpec] = &[rom(
         "coleco",
         &[
@@ -817,6 +826,7 @@ pub fn specs(machine: &str) -> &'static [RomSpec] {
         "sega8" => SEGA8,
         "megadrive" => MEGADRIVE,
         "gameboy" => GAMEBOY,
+        "channelf" => CHANNELF,
         "msx" => MSX,
         "ti99" => TI99,
         "bbc" => BBC,
@@ -860,6 +870,7 @@ fn folders(machine: &str) -> &'static [&'static str] {
         "sega8" => &["sega8", "sms", "gg", "sega"],
         "megadrive" => &["megadrive", "genesis", "md"],
         "gameboy" => &["gameboy", "gb", "dmg"],
+        "channelf" => &["channelf", "videoplay", "saba", "fairchild"],
         "msx" => &["msx", "msx1", "msx2"],
         "ti99" => &["ti99", "ti-99", "ti994a"],
         "bbc" => &[
