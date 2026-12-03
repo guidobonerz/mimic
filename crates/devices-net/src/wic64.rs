@@ -12,6 +12,12 @@
 //!   written a byte (sending) or read one (receiving).
 //! - FLAG2 (CIA2 /FLAG, ICR bit 4): the WiC64 pulses it low when it has
 //!   taken a byte (C64 sending) or put the next one on PB (C64 receiving).
+//! - Start of a response (source: the WiC64 library's `wic64.asm`,
+//!   `wic64_receive_header`, and the legacy receive routine as GUI64 uses
+//!   it, `WiC64_Time.asm`): after the C64 has pulled PA2 low, the WiC64
+//!   confirms the change of direction with one FLAG2 pulse that carries no
+//!   data. The C64 answers with an access to port B (a dummy read; PC2
+//!   pulses), and only then the WiC64 puts the first byte on PB.
 //!
 //! The ESP answers within microseconds; here every handshake takes
 //! [`DELAY`] cycles (unverified, chosen plausibly).
@@ -45,7 +51,10 @@
 //! server). Without network (`net=off`, the web frontend) the remote
 //! commands answer with a connection error ("WiFi not connected").
 //!
-//! Unverified (not documented, chosen plausibly): [`DELAY`]; the legacy
+//! Unverified (not documented, chosen plausibly): [`DELAY`]; the moment of
+//! the confirming handshake (here: when the response is ready, so a
+//! program's first wait covers the request's whole duration) and PB
+//! during it (not driven, reads $FF); the legacy
 //! protocol's error answer `!0`; the version reported (2.1.0); the MAC,
 //! SSID, RSSI and scan answers (fixed values from the host's
 //! [`mimic_core::host::NetInfo`]); the time-zone table (`TIMEZONES`); POST
@@ -177,6 +186,18 @@ enum Busy {
     },
 }
 
+/// The start of a response, after the C64 has pulled PA2 low.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    /// Nothing to send yet, or the confirming handshake is still due.
+    Wait = 0,
+    /// The confirming handshake is out: waiting for the C64's access to
+    /// port B.
+    Confirm = 1,
+    /// The C64 has answered: the bytes follow.
+    Data = 2,
+}
+
 /// The WiC64 at pin level. Network from [`PortDevice::attach_host`].
 pub struct Wic64 {
     /// PA2 high: the C64 sends.
@@ -189,6 +210,8 @@ pub struct Wic64 {
     flag_at: Option<u64>,
     /// A byte is on PB, waiting for the C64's read.
     offered: bool,
+    /// Where the start of a response is (see [`Turn`]).
+    turn: Turn,
     /// Earliest time for the next byte.
     next_at: u64,
     rx: Vec<u8>,
@@ -227,6 +250,7 @@ impl Wic64 {
             flag_until: 0,
             flag_at: None,
             offered: false,
+            turn: Turn::Wait,
             next_at: 0,
             rx: Vec::new(),
             rx_count: 0,
@@ -893,6 +917,7 @@ impl PortDevice for Wic64 {
             self.c64_sends = pa2_high;
             self.drive = None;
             self.offered = false;
+            self.turn = Turn::Wait;
             self.next_at = now + DELAY;
             if pa2_high {
                 // A new request starts: whatever was left is dropped.
@@ -909,15 +934,28 @@ impl PortDevice for Wic64 {
                 self.flag_at = Some(now + DELAY);
             }
         } else {
-            if pc2 && self.offered {
+            if pc2 && self.turn == Turn::Confirm {
+                // The C64's answer to the confirming handshake.
+                self.turn = Turn::Data;
+                self.next_at = now + DELAY;
+            } else if pc2 && self.offered {
                 self.offered = false;
                 self.tx_pos += 1;
                 self.next_at = now + DELAY;
             }
             if !self.offered && now >= self.next_at && self.tx_pos < self.tx.len() {
-                self.drive = Some(self.tx[self.tx_pos]);
-                self.offered = true;
-                self.flag_until = now + FLAG_LEN;
+                match self.turn {
+                    Turn::Wait => {
+                        self.turn = Turn::Confirm;
+                        self.flag_until = now + FLAG_LEN;
+                    }
+                    Turn::Confirm => {}
+                    Turn::Data => {
+                        self.drive = Some(self.tx[self.tx_pos]);
+                        self.offered = true;
+                        self.flag_until = now + FLAG_LEN;
+                    }
+                }
             }
         }
         if self.flag_at.is_some_and(|t| now >= t) {
@@ -938,7 +976,7 @@ impl PortDevice for Wic64 {
 
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
-        w.chunk(*b"WIC6", 1, |w| {
+        w.chunk(*b"WIC6", 2, |w| {
             w.bool(self.c64_sends);
             w.bool(self.drive.is_some());
             w.u8(self.drive.unwrap_or(0));
@@ -966,12 +1004,13 @@ impl PortDevice for Wic64 {
             w.bytes(&self.tcp_buf);
             w.bool(self.tcp_closed);
             w.u64(self.now);
+            w.u8(self.turn as u8);
         });
         w.into_bytes()
     }
 
     fn load_state(&mut self, s: &[u8]) -> Result<(), StateError> {
-        let (_, mut c) = StateReader::new(s).chunk(*b"WIC6", 1)?;
+        let (version, mut c) = StateReader::new(s).chunk(*b"WIC6", 2)?;
         let mut n = Wic64::new();
         n.c64_sends = c.bool()?;
         let has = c.bool()?;
@@ -1010,6 +1049,20 @@ impl PortDevice for Wic64 {
         n.tcp_buf = c.bytes()?.to_vec();
         n.tcp_closed = c.bool()?;
         n.now = c.u64()?;
+        n.turn = if version >= 2 {
+            match c.u8()? {
+                0 => Turn::Wait,
+                1 => Turn::Confirm,
+                2 => Turn::Data,
+                _ => return Err(StateError::Invalid("WiC64 turn")),
+            }
+        } else if n.offered || n.tx_pos > 0 {
+            // Version 1 had no confirming handshake: a response on its
+            // way goes on.
+            Turn::Data
+        } else {
+            Turn::Wait
+        };
         // Host handles open before the load are not referenced any more.
         self.close_tcp();
         self.cancel_busy();

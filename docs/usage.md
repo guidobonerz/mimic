@@ -673,7 +673,9 @@ beim Start angelegt). Geladen wird im KERNAL-Tempo (keine Schnelllader).
   D71 1571, bei einem D81 1581).
 
 **WiC64** – `--option userport=wic64`: der WLAN-Adapter am Userport
-(PB0–PB7, PA2 als Richtung, PC2/FLAG2 als Handshake), Firmware 2.x mit dem
+(PB0–PB7, PA2 als Richtung, PC2/FLAG2 als Handshake; eine Antwort beginnt
+wie beim echten Gerät mit einem Bestätigungs-Handshake ohne Daten, auf den
+das Programm mit einem Dummy-Zugriff auf `$DD01` antwortet), Firmware 2.x mit dem
 Legacy-Protokoll (`W`) und Protokoll 2 (`R`, `E`). Befehle: HTTP-GET (auch
 URL-kodiert), HTTP-POST, TCP öffnen/lesen/schreiben/schließen, IP, MAC,
 SSID, RSSI, Uhrzeit und Zeitzone, Server, Firmware-Version, Statusmeldung,

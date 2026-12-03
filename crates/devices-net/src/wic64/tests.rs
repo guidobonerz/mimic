@@ -84,15 +84,24 @@ impl C64Side {
         Some(pb)
     }
 
+    /// The start of a response: PA2 low, the confirming handshake (no
+    /// data on PB), the dummy access to port B that answers it.
+    fn turn(&mut self, limit: u64) {
+        self.pa2_high = false;
+        assert!(self.wait_flag(limit), "no confirming handshake");
+        let pb = user_port::pb(self.dev.read_lines(Cycle(self.now)).pulled_low);
+        assert_eq!(pb, 0xff, "PB is not driven during the confirmation");
+        self.step(true);
+    }
+
     /// A protocol-2 request; returns status and payload.
     fn request(&mut self, command: u8, payload: &[u8]) -> (u8, Vec<u8>) {
         let mut req = vec![b'R', command];
         req.extend((payload.len() as u16).to_le_bytes());
         req.extend(payload);
         self.send(&req);
-        self.pa2_high = false;
-        let limit = 10_000_000;
-        let status = self.recv(limit).expect("response header");
+        self.turn(10_000_000);
+        let status = self.recv(1000).expect("response header");
         let lo = self.recv(1000).unwrap();
         let hi = self.recv(1000).unwrap();
         let n = usize::from(u16::from_le_bytes([lo, hi]));
@@ -106,8 +115,8 @@ impl C64Side {
         req.push(command);
         req.extend(payload);
         self.send(&req);
-        self.pa2_high = false;
-        let hi = self.recv(10_000_000).expect("legacy header");
+        self.turn(10_000_000);
+        let hi = self.recv(1000).expect("legacy header");
         let lo = self.recv(1000).unwrap();
         let n = usize::from(u16::from_be_bytes([hi, lo]));
         (0..n).map(|_| self.recv(1000).unwrap()).collect()
@@ -212,6 +221,33 @@ fn http_get_plain_encoded_and_errors() {
 }
 
 #[test]
+fn response_starts_with_a_confirming_handshake() {
+    let mut c = C64Side::new(Some(Box::new(net())));
+    c.send(&[b'R', cmd::ECHO, 2, 0, b'o', b'k']);
+    c.pa2_high = false;
+    // One handshake without data; nothing more until the C64 answers.
+    assert!(c.wait_flag(1000));
+    assert!(!c.wait_flag(10_000));
+    let state = c.dev.save_state();
+    c.step(true);
+    let got: Vec<u8> = (0..5).map(|_| c.recv(1000).unwrap()).collect();
+    assert_eq!(got, [0, 2, 0, b'o', b'k']);
+    assert_eq!(c.recv(10_000), None);
+    // The same from a savestate taken while the WiC64 waits for the answer.
+    let mut copy = Wic64::new();
+    copy.load_state(&state).unwrap();
+    assert_eq!(copy.save_state(), state);
+    let mut d = C64Side::with(copy);
+    d.now = c.now;
+    d.pa2_high = false;
+    d.step(true);
+    let got: Vec<u8> = (0..5).map(|_| d.recv(1000).unwrap()).collect();
+    assert_eq!(got, [0, 2, 0, b'o', b'k']);
+    // A new request needs a new confirmation.
+    assert_eq!(d.request(cmd::ECHO, b"x"), (0, b"x".to_vec()));
+}
+
+#[test]
 fn extended_protocol() {
     let mut c = C64Side::new(Some(Box::new(net())));
     let url = b"http://example.org/hello";
@@ -219,8 +255,8 @@ fn extended_protocol() {
     req.extend((url.len() as u32).to_le_bytes());
     req.extend(url);
     c.send(&req);
-    c.pa2_high = false;
-    let header: Vec<u8> = (0..5).map(|_| c.recv(10_000_000).unwrap()).collect();
+    c.turn(10_000_000);
+    let header: Vec<u8> = (0..5).map(|_| c.recv(1000).unwrap()).collect();
     assert_eq!(header, [0, 11, 0, 0, 0]);
     let body: Vec<u8> = (0..11).map(|_| c.recv(1000).unwrap()).collect();
     assert_eq!(body, b"Hello, C64!");
@@ -293,7 +329,7 @@ fn savestate_round_trip_mid_request() {
     let mut d = C64Side::with(copy);
     d.now = c.now;
     d.send(b"bc");
-    d.pa2_high = false;
+    d.turn(100_000);
     let got: Vec<u8> = (0..6).map(|_| d.recv(100_000).unwrap()).collect();
     assert_eq!(got, [0, 3, 0, b'a', b'b', b'c']);
     // Corrupt states change nothing.

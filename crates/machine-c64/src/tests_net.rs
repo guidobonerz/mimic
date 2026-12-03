@@ -105,7 +105,7 @@ fn uci_dos_reads_the_host_folder_through_the_bus() {
 
 /// WiC64: a protocol-2 HTTP GET of `REQUEST` (at $E100), the response
 /// bytes to $0400.
-const WIC64_GET: [u8; 78] = [
+const WIC64_GET: [u8; 88] = [
     0xa9,
     0xff,
     0x8d,
@@ -163,6 +163,16 @@ const WIC64_GET: [u8; 78] = [
     0x8d,
     0x00,
     0xdd, // PA2 low: WiC64 sends
+    0xad,
+    0x0d,
+    0xdd,
+    0x29,
+    0x10,
+    0xf0,
+    0xf9, // c: LDA $DD0D, AND #$10, BEQ c: the confirming handshake
+    0xad,
+    0x01,
+    0xdd, // LDA $DD01: the dummy access that answers it
     0xa2,
     0x00, // LDX #0
     0xad,
@@ -182,7 +192,7 @@ const WIC64_GET: [u8; 78] = [
     0xd0,
     0xf0, // LDA $DD01, STA $0400,X, INX, BNE recv
     0x4c,
-    0x4b,
+    0x55,
     0xe0, // JMP *
 ];
 const REQUEST: &[u8; 28] = b"R\x01\x18\x00http://example.org/hello";
