@@ -26,6 +26,8 @@ Built the same day:
 - **The Saba Module's timer** (ports `$08`–`$0B`). The demo is written for BensonRSI's Saba Module, an RP2040 cartridge whose timer looks like a 3853's but counts 806 µs of real time per count and repeats with the same period; the demo's value `$0E` (10 counts) gives an interrupt every 8.06 ms, in which its music player counts the notes. A first attempt took the ports for a real 3853 (10 counts of 31 clocks: an interrupt every 155 µs); the user heard the music far too fast and saw the demo too slow.
 - **The 3853's timer and interrupt** (ports `$0C`–`$0F`), with the counts of Fairchild's table. No program at hand uses it.
 
+- **The Saba Module's bank latch** (port `$0C`, on the user's request the same day): four windows of 4 KB from `$C000`, up to sixteen extension ROMs behind the flat 62 KB (images up to 126 KB), after the module's `RomMapper.md`. In images longer than 8 KB the port is the latch and the 3853's ports are not there. No program at hand uses it: tested with built images only.
+
 Both are clocked from the machine's `clock`, their request is the F8's `irq`. The demo runs through its parts to the end picture ("SABA VIDEOPLAY 50 YEARS", by frame 9000) with sound, an interrupt every 16,120 clocks; checked by snapshots and the measured interval, not against the demo's video or real hardware. 6 unit tests in `devices-cartridge::channelf`.
 
 Timing facts taken: PAL 2.000 MHz, 128 clocks a line, 312 lines; NTSC 1.7897725 MHz, 112 clocks a line, 264 lines.
@@ -39,7 +41,7 @@ Timing facts taken: PAL 2.000 MHz, 128 clocks a line, 312 lines; NTSC 1.7897725 
 - The palette is read when a scan line begins; on hardware at the end of the line before (a row's first scan line may show the row above's palette).
 - Sound: which counter gives the taps on PAL is not verified (line rate / 16 here: 977 Hz); the System II's and Videoplay 2's changed sound circuit (tones made by toggling the bits fast) is not modelled apart from what the envelope does; no speaker/TV filter.
 - The 3851s' timers and interrupts (ports `$06`/`$07`, `$22`/`$23` …) are not built; the 3853's are, but not its external interrupt input, and its phase against the instruction that loads it follows no measurement. Whether Schach's board uses its 3853's timer is not looked at.
-- The Saba Module: its bank latch at `$0C` (4 KB windows from `$C000` into ROM beyond 64 KB) and its clearing of the RAM on a reset are not built; its timer is a model of the firmware's rules (the firmware polls its ports, here a write acts at once). "TRSI Channel T" is not compared with its video (<https://trsi.org/productions/channel-t/>) or real hardware: the user judges speed and music.
+- The Saba Module: its clearing of the RAM on a reset is not built; its timer is a model of the firmware's rules (the firmware polls its ports, here a write acts at once). The bank latch follows the module's description; its firmware of 2026-12 takes the extensions from offset `$10000` of the image instead of `$F800`, has room for eight and gives a window back from `$800` too far up: to settle when a program uses the latch. "TRSI Channel T" is not compared with its video (<https://trsi.org/productions/channel-t/>) or real hardware: the user judges speed and music.
 - XDC on real hardware does not reach the 3851s (they have no DC1); here there is one DC0 for all.
 - The undefined opcodes and unmapped memory (`$FF`) follow no measurement.
 - Power-on leaves RAM, scratchpad and latches at 0 (not defined on hardware).

@@ -28,8 +28,9 @@
 //! place in it. A reset clears the latch: bank 0 holds the menu.
 //!
 //! **The 3853 static memory interface's timer and interrupt** (ports
-//! `$0C`–`$0F`; every cartridge has it here, Schach's board carries the
-//! chip):
+//! `$0C`–`$0F`; a plain image and the multi-cartridge have it here,
+//! Schach's board carries the chip; in a longer image `$0C` is the Saba
+//! Module's bank latch instead):
 //!
 //! - `$0C`/`$0D`: the interrupt vector's upper and lower byte (read back
 //!   as written).
@@ -61,10 +62,24 @@
 //!   it again; `$FF` stops it. The request falls when the processor takes
 //!   the interrupt. A reset stops it and clears the four ports.
 //!
+//! **The Saba Module's bank latch** (port `$0C`, in an image longer than
+//! 8 KB; such an image may be up to 126 KB). `$C000`–`$FFFF` are four
+//! windows of 4 KB. Behind the flat image's 62 KB (address `$10000`,
+//! offset `$F800` in the image) lie up to sixteen extension ROMs of 4 KB.
+//! A write of `window << 4 | extension` (bits 4–5 and 0–3) shows that
+//! extension in that window; with bit 7 set the window shows the flat
+//! image again. Each window keeps what it was last given; a reset gives
+//! all four back to the flat image. The port reads back as written.
+//! This follows the module's description (`src/RomMapper.md`). Its
+//! firmware of 2026-12 differs: it takes the extensions from offset
+//! `$10000` of the image, has room for eight of them and gives a window
+//! back from `$800` too far up in the image; no program is known to use
+//! the latch, so which of the two a program expects is not verified.
+//!
 //! Not built: the 3851s' timers and interrupts, the 3853's external
-//! interrupt input (nothing is wired to it), the Saba Module's bank
-//! latch at `$0C` (4 KB windows from `$C000` into ROM beyond 64 KB) and
-//! its clearing of the RAM on a reset.
+//! interrupt input (nothing is wired to it), the Saba Module's clearing
+//! of the RAM on a reset (and it reads 0, not `$FF`, behind an image's
+//! end).
 //!
 //! Sources: the VES wiki (<https://channelf.se/veswiki/>: the port list,
 //! the disassemblies of Videocart 10, Videocart 18 and Saba Videoplay 20,
@@ -91,6 +106,13 @@ pub const BASE: u16 = 0x0800;
 pub const MAX_PLAIN: usize = 0x2000;
 /// The largest flat image: `$0800`–`$FFFF`.
 pub const MAX_FLAT: usize = 0xf800;
+/// The Saba Module's windows: four of 4 KB from `$C000`.
+const WINDOW_AT: u16 = 0xc000;
+const WINDOW_SIZE: usize = 0x1000;
+/// The largest image with the Saba Module's sixteen extension ROMs.
+pub const MAX_MODULE: usize = MAX_FLAT + 16 * WINDOW_SIZE;
+/// A window showing the flat image.
+const NO_EXTENSION: u8 = 0xff;
 /// The multi-cartridge's image.
 pub const MULTI_SIZE: usize = 0x4_0000;
 const RAM_AT: u16 = 0x2800;
@@ -150,15 +172,20 @@ pub struct ChfCart {
     pub module_request: bool,
     /// The console's clock, for the Saba Module's real-time timer.
     clock_hz: u32,
+    /// The Saba Module's port `$0C` as written.
+    pub window_port: u8,
+    /// The extension ROM each of the Saba Module's four windows shows;
+    /// [`NO_EXTENSION`]: the flat image.
+    windows: [u8; 4],
 }
 
 impl ChfCart {
     /// A cartridge from a raw ROM image.
     pub fn parse(bytes: &[u8]) -> Result<Self, MediaError> {
         let multi = bytes.len() == MULTI_SIZE;
-        if bytes.is_empty() || (bytes.len() > MAX_FLAT && !multi) {
+        if bytes.is_empty() || (bytes.len() > MAX_MODULE && !multi) {
             return Err(MediaError::Format(format!(
-                "cartridge image of {} bytes (up to 62 KB, or a multi-cartridge of 256 KB)",
+                "cartridge image of {} bytes (up to 126 KB, or a multi-cartridge of 256 KB)",
                 bytes.len()
             )));
         }
@@ -180,6 +207,8 @@ impl ChfCart {
             module_left: 0,
             module_request: false,
             clock_hz: 2_000_000,
+            window_port: 0,
+            windows: [NO_EXTENSION; 4],
         })
     }
 
@@ -249,6 +278,19 @@ impl ChfCart {
         self.module_value = 0xff;
         self.module_left = 0;
         self.module_request = false;
+        self.window_port = 0;
+        self.windows = [NO_EXTENSION; 4];
+    }
+
+    /// A longer image: the Saba Module's, with its bank latch.
+    fn has_windows(&self) -> bool {
+        !self.multi && self.rom.len() > MAX_PLAIN
+    }
+
+    /// The extension ROM in each of the Saba Module's windows (`None`:
+    /// the flat image).
+    pub fn windows(&self) -> [Option<u8>; 4] {
+        self.windows.map(|e| (e != NO_EXTENSION).then_some(e))
     }
 
     /// One period of Φ passes.
@@ -297,6 +339,13 @@ impl ChfCart {
                     + usize::from(self.bank >> 5 & 1) * 0x1000;
                 self.rom.get(at).copied().unwrap_or(0xff)
             }
+            WINDOW_AT..=0xffff
+                if !self.multi && self.windows[usize::from(addr >> 12 & 3)] != NO_EXTENSION =>
+            {
+                let extension = usize::from(self.windows[usize::from(addr >> 12 & 3)]);
+                let at = MAX_FLAT + extension * WINDOW_SIZE + usize::from(addr & 0x0fff);
+                self.rom.get(at).copied().unwrap_or(0xff)
+            }
             // A flat image goes on behind the RAM.
             BASE..=0xffff if !self.multi => self
                 .rom
@@ -328,7 +377,12 @@ impl ChfCart {
 
     /// The cartridge answers this I/O port.
     pub fn has_port(&self, port: u8) -> bool {
-        matches!(port, 0x08..=0x0f) || self.is_plain() && matches!(port, 0x20 | 0x21 | 0x24 | 0x25)
+        match port {
+            0x08..=0x0c => true,
+            0x0d..=0x0f => !self.has_windows(),
+            0x20 | 0x21 | 0x24 | 0x25 => self.is_plain(),
+            _ => false,
+        }
     }
 
     /// The 2102's cell the two ports address.
@@ -346,6 +400,7 @@ impl ChfCart {
     pub fn port_in(&self, port: u8) -> u8 {
         match port {
             0x08..=0x0b => return self.module[usize::from(port - 8)],
+            0x0c if self.has_windows() => return self.window_port,
             0x0c => return (self.vector >> 8) as u8,
             0x0d => return self.vector as u8,
             0x0e | 0x0f => return 0,
@@ -369,6 +424,16 @@ impl ChfCart {
                     self.module_left = 0;
                 }
                 return self.module_control();
+            }
+            0x0c if self.has_windows() => {
+                self.window_port = v;
+                let window = usize::from(v >> 4 & 3);
+                self.windows[window] = if v & 0x80 != 0 {
+                    NO_EXTENSION
+                } else {
+                    v & 0x0f
+                };
+                return;
             }
             0x0c => return self.vector = self.vector & 0x00ff | u16::from(v) << 8,
             0x0d => return self.vector = self.vector & 0xff00 | u16::from(v),
@@ -408,6 +473,8 @@ impl ChfCart {
             w.u8(self.module_value);
             w.u32(self.module_left);
             w.bool(self.module_request);
+            w.u8(self.window_port);
+            w.bytes(&self.windows);
         });
     }
 
@@ -430,6 +497,12 @@ impl ChfCart {
         // The longest period: 254 counts of 806 µs, at any clock below 4 MHz.
         let module_left = c.u32()?.min(254 * 806 * 4);
         self.module_request = c.bool()?;
+        self.window_port = c.u8()?;
+        let windows: [u8; 4] = c
+            .bytes()?
+            .try_into()
+            .map_err(|_| StateError::Invalid("cartridge windows"))?;
+        self.windows = windows.map(|e| if e < 16 { e } else { NO_EXTENSION });
         self.module = module;
         self.module_value = module_value;
         self.module_left = if module_value == 0xff { 0 } else { module_left };
@@ -480,7 +553,7 @@ mod tests {
         c.power_on();
         assert_eq!((c.peek(0x2800), c.led), (0, false));
         assert!(ChfCart::parse(&[]).is_err());
-        assert!(ChfCart::parse(&vec![0; MAX_FLAT + 1]).is_err());
+        assert!(ChfCart::parse(&vec![0; MAX_MODULE + 1]).is_err());
     }
 
     #[test]
@@ -537,6 +610,55 @@ mod tests {
         let mut d = ChfCart::parse(&[0x55; 0x800]).unwrap();
         d.load(&mut StateReader::new(&data)).unwrap();
         assert_eq!(d, c);
+    }
+
+    #[test]
+    fn the_saba_module_windows_show_extension_roms() {
+        // The flat 62 KB and five extension ROMs; every 4 KB marked.
+        let mut rom = vec![0u8; MAX_FLAT + 5 * WINDOW_SIZE];
+        rom[0] = 0x55;
+        for window in 0..4 {
+            rom[0xc000 - 0x800 + window * WINDOW_SIZE] = 0xb0 | window as u8;
+        }
+        for extension in 0..5 {
+            rom[MAX_FLAT + extension * WINDOW_SIZE] = 0xe0 | extension as u8;
+            rom[MAX_FLAT + extension * WINDOW_SIZE + 0xfff] = 0x70 | extension as u8;
+        }
+        let mut c = ChfCart::parse(&rom).unwrap();
+        assert!(!c.is_multi() && c.has_port(0x0c) && !c.has_port(0x0d));
+        assert_eq!(c.windows(), [None; 4]);
+        assert_eq!((c.peek(0xc000), c.peek(0xf000)), (0xb0, 0xb3));
+        // Extension 1 into window 2, extension 4 into window 0.
+        c.port_out(0x0c, 0x21);
+        c.port_out(0x0c, 0x04);
+        assert_eq!(c.port_in(0x0c), 0x04);
+        assert_eq!(c.windows(), [Some(4), None, Some(1), None]);
+        assert_eq!((c.peek(0xe000), c.peek(0xefff)), (0xe1, 0x71));
+        assert_eq!((c.peek(0xc000), c.peek(0xcfff)), (0xe4, 0x74));
+        assert_eq!((c.peek(0xd000), c.peek(0xf000)), (0xb1, 0xb3));
+        assert_eq!(c.peek(0xbfff), 0, "the fixed ROM stays");
+        // An extension the image does not hold.
+        c.port_out(0x0c, 0x3f);
+        assert_eq!(c.peek(0xf000), 0xff);
+        let mut w = StateWriter::new();
+        c.save(&mut w);
+        let data = w.into_bytes();
+        let mut d = ChfCart::parse(&rom).unwrap();
+        d.load(&mut StateReader::new(&data)).unwrap();
+        assert_eq!(d, c);
+        // Bit 7 gives a window back.
+        c.port_out(0x0c, 0xa0);
+        assert_eq!(c.peek(0xe000), 0xb2);
+        assert_eq!(c.windows(), [Some(4), None, None, Some(15)]);
+        c.reset();
+        assert_eq!(c.windows(), [None; 4]);
+        assert_eq!((c.peek(0xc000), c.port_in(0x0c)), (0xb0, 0));
+
+        // A plain image has the 3853's vector at $0C, no latch.
+        let mut plain = ChfCart::parse(&[0x55; 0x800]).unwrap();
+        plain.port_out(0x0c, 0x21);
+        assert_eq!(plain.windows(), [None; 4]);
+        assert_eq!(plain.vector, 0x2100);
     }
 
     #[test]
