@@ -1,10 +1,10 @@
-# Phase 33: MEGA65 (and the Commodore 65)
+# Phase 33: MEGA65 (the Commodore 65 model dropped)
 
 Part of the project's instructions for Claude Code; the core is `CLAUDE.md` at the repository root, the index of these files is its section "Further documentation".
 
 | # | Phase | Est. | Gate |
 | --- | --- | --- | --- |
-| 33 | MEGA65 (`machine-mega65`, added and begun 2026-11-11 on the user's request) with the Commodore 65 as a model: new `cpu-45gs02` (45GS02: 4510/65CE02 core with B and Z registers, 16-bit stack, long branches, MAP/EOM, 32-bit Q instructions, flat `[zp],Z` addressing, 1/2/3.5/40 MHz), 28-bit memory map, VIC-IV with its VIC-II and VIC-III modes, four SIDs (reuse `chips-cbm`), two CIAs, DMAgic, the math unit, F011 floppy controller with D81, SD card, the C64 mode; ROMs user-supplied | 14 wk | the Open ROMs and the official ROM boot to BASIC; a D81 loads and runs a program; C64 mode runs a C64 program; measurements on the user's MEGA65 agree |
+| 33 | MEGA65 (`machine-mega65`, added and begun 2026-11-11 on the user's request; the Commodore 65 as a model was dropped by the user the same day, no C65 ROM): new `cpu-45gs02` (45GS02: 4510/65CE02 core with B and Z registers, 16-bit stack, long branches, MAP/EOM, 32-bit Q instructions, flat `[zp],Z` addressing, 1/2/3.5/40 MHz), 28-bit memory map, VIC-IV with its VIC-II and VIC-III modes, four SIDs (reuse `chips-cbm`), two CIAs, DMAgic, the math unit, F011 floppy controller with D81, SD card, the C64 mode; ROMs user-supplied | 14 wk | the Open ROMs and the official ROM boot to BASIC; a D81 loads and runs a program; C64 mode runs a C64 program; measurements on the user's MEGA65 agree |
 
 ## Decisions (user, 2026-11-11)
 

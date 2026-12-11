@@ -181,7 +181,7 @@ cargo fmt --all
 python tools/check-deps.py                   # dependency direction (golden rules 1 and 10)
 ```
 
-**Current phase: 8** (open); Phases 10, 14–17, 20, 21, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41, 42 and 43 are in progress as well, Phases 1–7, 6b and 9 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
+**Current phase: 8** (open); Phases 10, 11, 12, 12b, 15–17, 20, 21, 22, 24, 25, 26, 31, 32, 33, 34, 35, 36, 37, 40, 41, 42 and 43 are in progress as well, Phases 1–7, 6b, 9 and 14 are done. See `docs/claude/roadmap.md`; when a phase moves, update its file in `docs/claude/phases/` and the summary paragraph in `roadmap.md`.
 
 ## Coding conventions
 

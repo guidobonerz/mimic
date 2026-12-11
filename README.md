@@ -59,6 +59,7 @@ Power-on screens and desktops from the emulator itself (`mimic-headless --snapsh
 <tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/max80.png" alt="Lobo MAX-80: LDOS 5.1.3"><br><b>Lobo MAX-80</b><br>LDOS 5.1.3</td>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/kc85-basic.png" alt="Robotron KC85/4: HC-BASIC, the foreground and background colours"><br><b>Robotron KC85/4</b><br>HC-BASIC, the foreground and background colours</td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/ql.png" alt="Sinclair QL: a SuperBASIC program"><br><b>Sinclair QL</b><br>SuperBASIC</td>
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/ultimate64-menu.png" alt="Ultimate 64 Elite II: the menu of the board's own firmware, with SD card and network"><br><b>Ultimate 64 Elite II</b><br>the real firmware's menu (3.15a)</td>
@@ -85,7 +86,6 @@ Power-on screens and desktops from the emulator itself (`mimic-headless --snapsh
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/videoplay.png" alt="Saba Videoplay: the demo TRSI Channel T"><br><b>Saba Videoplay</b><br>The demo <i>TRSI Channel T</i></td>
-<td align="center" valign="top" width="33%"><img src="docs/screenshots/ql.png" alt="Sinclair QL: a SuperBASIC program"><br><b>Sinclair QL</b><br>SuperBASIC</td>
 </tr>
 </table>
 
@@ -136,7 +136,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | Robotron KC85/2, /3, /4, /5 | CAOS 2.2, 3.1, 4.2, 4.4 and HC-BASIC, D004 ROM 2.0 (`kc85_boot`, 4 tests), own stub ROM and D004 test program; BASIC debugger gate on HC-BASIC (`basic_debug`) | all four boot to the CAOS menu; a typed BASIC program runs; LOAD reads a program from a cassette image and starts it; `JUMP FC` boots the D004 from a disc (KC85/3, /4, /5) | 🟡 | saving to tape, D004 with real system discs, real software, picture against hardware |
 | NES | nes-test-roms (blargg, nestest …) | 116/119 | 🟡 | `6-MMC3_alt`, `blargg_apu_2005` 10 and 11 |
 | SNES | Harte CPU sets, snes-tests (gilyon), PeterLemon's ROMs | snes-tests 3/3, PeterLemon 67/78, games run with sound, DSP-1 commands correct | 🟡 | mid-line register changes, input-driven PeterLemon pictures, coprocessors beyond the NEC DSPs |
-| Vectrex | executive, Mine Storm, Scramble | play | 🟡 | overlays, phosphor persistence |
+| Vectrex | executive, Mine Storm, Scramble | play | 🟡 | Mine Storm's loop rate not compared with the real game |
 | Apple II / II+ / IIe | real ROMs, Zork I, test disks; BASIC debugger gate on Applesoft (`basic_debug`) | all four boot; Applesoft programs are listed, stepped and inspected | 🟡 | DOS 3.3/ProDOS, Mockingboard software, WOZ protections; Integer BASIC (the ROM dump at hand is defective) |
 | Macintosh 128K–SE | real ROMs, test disk, System 6/7 | boot | 🟡 | 1.44 MB (SWIM), ADB handshake details |
 | Archimedes A310/A440 | RISC OS boot, ADFS; BASIC debugger gate on BBC BASIC V (`basic_debug`) | boots, reads discs | 🟡 | timing simplified, no podules/hard disc |
@@ -144,7 +144,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | IBM 029 keypunch | own tests, IMSAI reads decks | green | 🟢 | – |
 | Logophor 16 | own tests, Foundry ROM golden images | steps 1–11 accepted | 🟢 | Steampunk machine |
 | TRS-80 Model I / III | Level II and Model III ROMs (`trs80_boot`, 7 tests) | both boot to BASIC and compute; Model I block graphics, CSAVE/CLOAD; both boot and write a test disk (FD1771 SD, FD1793 DD with WAIT/NMI) | 🟡 | a real DOS disk, Model III cassette |
-| Lobo MAX-80 | Lobo's boot ROM with the lobo_max80 diagnostic disk, LDOS 5.1.3 and Lobo's CP/M 2.2 (`max80_boot`, 6 tests) | the diagnostic's RAM, banking, video timing, clock and memory timing items pass; LDOS and CP/M boot from 5.25-inch and 8-inch disks, run commands, PIP writes the disk | 🟢 | serial ports, printer, SASI disk not built |
+| Lobo MAX-80 | Lobo's boot ROM with the lobo_max80 diagnostic disk, LDOS 5.1.3 and Lobo's CP/M 2.2 (`max80_boot`, 6 tests) | the diagnostic's RAM, banking, video timing, clock and memory timing items pass; LDOS and CP/M boot from 5.25-inch and 8-inch disks, run commands, PIP writes the disk | 🟢 | serial ports, SASI disk not built; the printer checked by a unit test only |
 | Sinclair QL | the user's QDOS JS, JM and Minerva 1.98 ROMs (`ql_boot`, 8 tests) | all three boot to SuperBASIC and FORMAT, SAVE, LOAD on a Microdrive; 18 of 19 game cartridges start under JS, 17 under Minerva; BEEP, joysticks | 🟢 | serial ports, network, cartridge port not built |
 | TI-99/4A | real ROMs (`ti99_boot`, 5 tests); BASIC debugger gate on TI BASIC (`basic_debug`) | title screen, menu, TI BASIC computes; Parsec from its C/G dumps; SAVE/OLD on cassette (WAV) and on disk (TI disk controller); Parsec talks through the Speech Synthesizer | 🟡 | speech excitation by ear against hardware, GROM/VDP access timing, inverted (379) banking |
 | Game Boy (DMG, Pocket) | blargg's `cpu_instrs`, `instr_timing`, `mem_timing`, `halt_bug`, `dmg_sound`, `oam_bug`; dmg-acid2; the mooneye suite (`gameboy_tests`) | 11/11, 8/8, 9/12, 3/8; dmg-acid2 identical to its reference; mooneye 94/94 on both models | 🟡 | the wave RAM while its channel plays; the object table's corruption bug; no Color |
@@ -223,10 +223,10 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | Robotron KC85 | `machine-kc85` | KC85/2, /3, /4, /5 | all boot to CAOS with real ROMs; picture, keyboard, sound, cassette loading (KC-TAP, KCC), ROM and RAM modules, the D004 floppy unit (own Z80, U8272, two drives, boots its loader from disc); no saving to tape, no real software or system discs tried | 60 % |
 | NES / Famicom | `machine-nes` | NTSC, PAL, Four Score | 116 of 119 test ROMs; mappers 0–4 | 90 % |
 | SNES | `machine-snes` | NTSC, PAL | games run with sound; DSP-1 to DSP-4, battery SRAM file; mid-line register changes open | 75 % |
-| Vectrex | `machine-vectrex` | – | executive and Scramble run; light pen and 3D Imager modelled; overlays and phosphor persistence open; Mine Storm and 3-D Mine Storm need the 8 KB system ROM | 55 % |
+| Vectrex | `machine-vectrex` | – | executive and Scramble run; light pen and 3D Imager modelled; overlays (the user's own PNGs) and phosphor persistence per segment; Mine Storm plays with the 8 KB system ROM | 55 % |
 | Test machine (6502 + RAM + raster chip) | `machine-sim6502` | – | reference for debugger tests | 100 % |
 | Tandy TRS-80 Model I/III | `machine-trs80` | Model I, Model III | both boot to BASIC with real ROMs; Model I cassette (CSAVE/CLOAD) and Expansion Interface with FD1771, Model III FD1793 with WAIT and NMI (DMK/JV1/JV3; test disks boot and are written); no real DOS tried, no Model III cassette | 65 % |
-| Lobo MAX-80 | `machine-max80` | one model; 128 KB or 64 KB | Lobo's boot ROM boots LDOS 5.1.3 and CP/M 2.2 from 5.25-inch and 8-inch disks (IMD, DMK, JV3), programs run and write; 80 × 24 and 64 × 16 text with the font in RAM, clock chip, beeper; no serial ports, printer or hard disk yet | 70 % |
+| Lobo MAX-80 | `machine-max80` | one model; 128 KB or 64 KB | Lobo's boot ROM boots LDOS 5.1.3 and CP/M 2.2 from 5.25-inch and 8-inch disks (IMD, DMK, JV3), programs run and write; 80 × 24 and 64 × 16 text with the font in RAM, clock chip, beeper; printer (`printer=on`); no serial ports or hard disk yet | 70 % |
 | Sinclair QL | `machine-ql` | one model; 128 KB or 640 KB | QDOS JS, JM and Minerva boot to SuperBASIC; 68008 byte bus with screen contention, modes 4 and 8 with flash, the IPC's keyboard as a model of its protocol, clock, two Microdrives (MDV images, read and write), the IPC's sound, joysticks CTL1/CTL2; no serial ports or network yet | 55 % |
 | Texas Instruments TI-99/4A | `machine-ti99` | NTSC, PAL | TI BASIC, cartridges (ROM + GROM, banking), 32 KB expansion, joysticks, cassette (WAV), TI disk controller with DSK1–DSK3, Speech Synthesizer; access timing simplified (chips catch up after each instruction) | 70 % |
 | Acorn BBC Micro | `machine-bbc` | B, B+, B+ 128, Master 128 | MOS 1.20/2.00/3.20 to BASIC; modes 0–7 (SAA5050 teletext), sound, cassette (UEF/WAV), 8271 and 1770 discs (SSD/DSD, ADFS), shadow/private/sideways RAM, the Master's ACCCON paging, CMOS RAM and clock; no Tube, Econet, ADC, speech | 70 % |
@@ -359,7 +359,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | VICE binary monitor adapter | `mimic-debug` | 85 % |
 | Graphics data views (sprites, charsets, bitmaps) | – | 0 % |
 | Live preview (snapshots, WebSocket stream, raw stream) | `mimic-preview` | 85 % |
-| CRT emulation (signal stage, scanlines, masks, profiles) | `video-crt` | 70 % (full CRT stage, vector persistence open) |
+| CRT emulation (signal stage, scanlines, masks, profiles) | `video-crt` | 75 % (mirroring front glass with an optional live camera; the desktop's camera format choice open) |
 | Desktop frontend (window, sound, gamepads, drag & drop; console panel with the machine's controls and lights, e.g. the Ultimate 64's LED strip) | `mimic-desktop` | 85 % |
 | Headless runner | `mimic-headless` | 95 % |
 | Web frontend (WASM) | `mimic-web` | 5 % |
