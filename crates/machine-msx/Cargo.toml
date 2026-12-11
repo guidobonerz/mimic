@@ -18,3 +18,4 @@ chips-amstrad.workspace = true
 devices-input.workspace = true
 devices-cartridge.workspace = true
 drives-other.workspace = true
+devices-printer.workspace = true

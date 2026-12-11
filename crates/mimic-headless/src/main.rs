@@ -49,6 +49,9 @@ usage: mimic-headless [options]
                         + ROM) or C16/Plus/4 (16/32 KB) dump; Atari CAR or
                         raw 8/16 KB ROM; ColecoVision or MSX ROM; NES iNES file;
                         SNES .sfc/.smc; Vectrex .vec/.bin
+  --cart-write          what the machine writes into the cartridge's flash
+                        (EasyFlash) is saved into the CRT file; without it
+                        such writes are gone when the run ends
   --overlay FILE|auto   snapshots with a picture in front of the screen (PNG;
                         the Vectrex's sheets); auto: the cartridge's own from
                         ~/.mimic/overlays/<machine>/<cartridge name>.png
@@ -124,6 +127,8 @@ struct Args {
     usb: Vec<String>,
     tape: Option<String>,
     cart: Option<String>,
+    /// `--cart-write`: flash writes go into the cartridge's file.
+    cart_write: bool,
     /// `--type` and `--type-file`, in the order given.
     type_text: String,
     /// `--type-at`: the frame the typing starts at.
@@ -195,6 +200,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--usb" => args.usb.push(value("--usb")?),
             "--tape" => args.tape = Some(value("--tape")?),
             "--cart" => args.cart = Some(value("--cart")?),
+            "--cart-write" => args.cart_write = true,
             "--overlay" => args.overlay = Some(value("--overlay")?),
             "--type" => args.type_text.push_str(&unescape(&value("--type")?)),
             "--type-file" => {
@@ -753,6 +759,7 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
     if to_type.is_some() && machine.typed_keys("", machine.now()).is_none() {
         return Err(format!("{} cannot type text", args.machine));
     }
+    let mut cart_save = media_backends::image::CartAutosave::default();
     while frames < args.frames {
         if frames >= args.type_at {
             if let Some(text) = to_type.take() {
@@ -771,6 +778,9 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         match stop {
             StopReason::FrameDone => {
                 frames += 1;
+                if args.cart_write {
+                    cart_saved(cart_save.frame(machine.as_mut()), &args)?;
+                }
                 if decay > 0.0 && args.screen.is_none() {
                     if let Some(v) = machine.vectors() {
                         let f = machine.framebuffer();
@@ -804,6 +814,9 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         }
     }
 
+    if args.cart_write {
+        cart_saved(cart_save.finish(machine.as_mut()), &args)?;
+    }
     if let Some(path) = &args.snapshot {
         let png = snapshot_png(machine.as_ref(), &args, glow.as_deref(), overlay.as_ref())?;
         fs::write(path, png).map_err(|e| format!("cannot write {path}: {e}"))?;
@@ -822,6 +835,23 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         None => println!("{}: {frames} frame(s)", args.machine),
     }
     Ok(code)
+}
+
+/// `--cart-write`: says that the cartridge's flash went into its file, or
+/// why it did not.
+fn cart_saved(
+    done: Option<Result<String, mimic_core::media::MediaError>>,
+    args: &Args,
+) -> Result<(), String> {
+    let file = args.cart.as_deref().unwrap_or("the cartridge");
+    match done {
+        None => Ok(()),
+        Some(Ok(_)) => {
+            eprintln!("{file}: flash saved");
+            Ok(())
+        }
+        Some(Err(e)) => Err(format!("{file}: flash not saved: {e}")),
+    }
 }
 
 /// A RIFF/WAVE file with 16-bit PCM samples.
@@ -965,7 +995,10 @@ mod tests {
         assert!(parse("--disk").is_err());
         assert!(parse("--tape").is_err());
         assert_eq!(
-            parse("--cart c.crt").unwrap().cart.as_deref(),
+            parse("--cart c.crt --cart-write")
+                .map(|a| a.cart.filter(|_| a.cart_write))
+                .unwrap()
+                .as_deref(),
             Some("c.crt")
         );
         assert_eq!(

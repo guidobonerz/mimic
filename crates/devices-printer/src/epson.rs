@@ -173,6 +173,9 @@ fn star_mode(m: u8) -> (usize, u8) {
 }
 
 pub struct Epson {
+    /// A line feed also returns the carriage (the printer's switch for
+    /// computers that end a line with LF alone). Set-up, not state.
+    pub lf_returns: bool,
     model: Model,
     width: usize,
     height: usize,
@@ -216,6 +219,7 @@ impl Epson {
         let (dx, dy) = model.dpi();
         let (width, height) = (dx * PAGE.0 / 10, dy * PAGE.1 / 10);
         Self {
+            lf_returns: false,
             model,
             width,
             height,
@@ -381,6 +385,9 @@ impl Epson {
             0x0a => {
                 self.wide_line = false;
                 self.feed_paper(self.spacing);
+                if self.lf_returns {
+                    self.x = 0;
+                }
             }
             0x0c => self.eject(),
             0x08 => self.x = self.x.saturating_sub(self.advance()),

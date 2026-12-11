@@ -7,7 +7,7 @@
 //! | --- | --- | --- |
 //! | `$37E0–$37E3` | interrupt latch: bit 7 the clock (cleared by the read), bit 6 the controller's INTRQ | drive select: bits 0–3 drives 0–3 (`$37E1` in the manual) |
 //! | `$37E4–$37E7` | `$FF` (cassette select) | – |
-//! | `$37E8–$37EB` | printer status: bit 7 busy, 6 paper out, 5 selected, 4 fault | printer data (no printer: ignored) |
+//! | `$37E8–$37EB` | printer status: bit 7 busy, 6 paper out, 5 selected, 4 fault | printer data (the machine's bus takes it for the `printer` option) |
 //! | `$37EC–$37EF` | FD1771 status, track, sector, data | command, track, sector, data |
 //!
 //! The clock interrupts 40 times a second; the latch's bits drive the

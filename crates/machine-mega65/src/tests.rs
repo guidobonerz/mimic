@@ -1079,3 +1079,28 @@ fn gfx_views_show_the_screen_charset_sprites_and_palette() {
         assert!(names.contains(&n), "{n}");
     }
 }
+
+#[test]
+fn a_printer_on_the_serial_bus_answers_atn() {
+    let mut config = MachineConfig::default();
+    config.options.insert("roms".into(), "stub".into());
+    config.options.insert("printer".into(), "on".into());
+    let mut m = Mega65::new(&config).unwrap();
+    m.board.cia2.write(2, 0x3f);
+    m.board.cia2.write(0, 0);
+    frames(&mut m, 1);
+    assert!(!m.board.iec.data);
+    // ATN out on CIA 2 PA3: every device on the bus pulls DATA.
+    m.board.cia2.write(0, 0x08);
+    frames(&mut m, 1);
+    assert!(m.board.iec.data, "the printer answers ATN");
+    let s = m.save_state();
+    m.load_state(&s).unwrap();
+    // Without a printer (and without a drive) nobody answers.
+    let mut m = stub();
+    frames(&mut m, 1);
+    m.board.cia2.write(2, 0x3f);
+    m.board.cia2.write(0, 0x08);
+    frames(&mut m, 1);
+    assert!(!m.board.iec.data);
+}

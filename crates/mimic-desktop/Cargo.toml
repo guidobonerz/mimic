@@ -34,7 +34,15 @@ rfd.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 arboard.workspace = true
+# The live camera in the monitor's front glass (src/camera.rs, feature
+# `camera`); without its JPEG decoder (a C library).
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # AttachConsole for the terminal behind the GUI window (src/console.rs).
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[features]
+default = ["camera"]
+# --glass-camera: a live camera mirrored in the monitor's glass.
+camera = ["dep:nokhwa"]

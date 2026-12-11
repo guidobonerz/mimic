@@ -36,7 +36,18 @@ function feedAudio() {
   audioPort.postMessage(samples, [samples.buffer]);
 }
 
+// The room the monitor's glass mirrors without a camera, sent once.
+let roomSent = false;
+function postRoom() {
+  if (roomSent || !wasm.mimic_glass_room_ptr) return;
+  roomSent = true;
+  const size = wasm.mimic_glass_room_size(), w = size >>> 16, h = size & 0xffff;
+  const rgba = new Uint8Array(mem(), wasm.mimic_glass_room_ptr(), w * h * 4).slice();
+  postMessage({ type: "room", w, h, rgba: rgba.buffer }, [rgba.buffer]);
+}
+
 function postFrame() {
+  postRoom();
   const w = wasm.mimic_frame_width(), h = wasm.mimic_frame_height();
   if (!w || !h) return;
   const pp = wasm.mimic_crt_params_ptr();

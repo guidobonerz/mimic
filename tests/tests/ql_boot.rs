@@ -322,3 +322,33 @@ fn minerva_microdrive_format_save_load() {
 fn jm_boots_to_superbasic() {
     boots_to_superbasic("jm");
 }
+
+/// The picture for the README gallery and the user guide: SuperBASIC
+/// with a small program listed and run (`target/ql-gallery.png`, 512 × 256;
+/// `docs/screenshots/ql.png` is this picture scaled to 4:3).
+#[test]
+#[ignore = "needs a QL ROM in EMU_ROM_DIR"]
+fn gallery_picture() {
+    let Some(mut m) = ["js", "minerva", "jm"]
+        .into_iter()
+        .find_map(|rom| machine(rom, &[]))
+    else {
+        return;
+    };
+    wait_for(&mut m, "F1", 10 * SECOND);
+    run(&mut m, SECOND);
+    m.press(keys::F1);
+    run(&mut m, 6 * SECOND);
+    for line in [
+        "10 PRINT \"Sinclair QL in mimic\"\n",
+        "20 FOR i=1 TO 12: INK 4+(i MOD 2)*3: CIRCLE 60,48,i*3\n",
+        "30 INK 4: FOR i=0 TO 8: LINE 5,5+i*10 TO 115,85-i*10\n",
+        "40 INK 7: PRINT 355/113\n",
+        "RUN\n",
+    ] {
+        m.type_text(line);
+        run(&mut m, 8 * SECOND);
+    }
+    wait_for(&mut m, "3.14159", 10 * SECOND);
+    eprintln!("{}", dump(&m, "gallery").display());
+}

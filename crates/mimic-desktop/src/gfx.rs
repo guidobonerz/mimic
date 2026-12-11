@@ -9,6 +9,10 @@
 //! output), and the result is copied 1:1 to the window. The pair swaps
 //! every frame and is rebuilt (history cleared) when the rectangle's size
 //! changes. Without persistence the shader draws straight to the window.
+//!
+//! The front glass (`Profile::glass`) mirrors a room picture: a small
+//! texture with a linear sampler, the built-in room until a camera's
+//! pictures replace it ([`Gfx::set_room`]).
 
 use std::sync::Arc;
 
@@ -31,6 +35,9 @@ pub struct Gfx {
     no_history: wgpu::TextureView,
     /// Ping-pong targets for persistence.
     history: Option<History>,
+    /// The room the front glass mirrors: texture, view, size.
+    room: (wgpu::Texture, wgpu::TextureView, u32, u32),
+    room_sampler: wgpu::Sampler,
     profile: Profile,
     /// Output size of the last frame through the profile (aspect source).
     out_size: (u32, u32),
@@ -162,6 +169,23 @@ impl Gfx {
                     },
                     count: None,
                 },
+                // The room the front glass mirrors, and its sampler.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -278,6 +302,15 @@ impl Gfx {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let room_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("room"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let builtin = video_crt::glass::Room::builtin();
+        let room = Self::room_texture(&device, builtin.width, builtin.height);
+        Self::write_room(&queue, &room.0, builtin);
         Ok(Self {
             surface,
             device,
@@ -289,6 +322,8 @@ impl Gfx {
             texture: None,
             no_history,
             history: None,
+            room,
+            room_sampler,
             profile,
             out_size: (4, 3),
             footer_pipeline,
@@ -298,6 +333,65 @@ impl Gfx {
             side: None,
             left: None,
         })
+    }
+
+    fn room_texture(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> (wgpu::Texture, wgpu::TextureView, u32, u32) {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("room"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        (texture, view, width, height)
+    }
+
+    fn write_room(queue: &wgpu::Queue, texture: &wgpu::Texture, room: &video_crt::glass::Room) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &room.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(room.width * 4),
+                rows_per_image: Some(room.height),
+            },
+            wgpu::Extent3d {
+                width: room.width,
+                height: room.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// What the front glass mirrors from now on (a camera's picture).
+    pub fn set_room(&mut self, room: &video_crt::glass::Room) {
+        if room.width == 0
+            || room.height == 0
+            || room.rgba.len() != room.width as usize * room.height as usize * 4
+        {
+            return;
+        }
+        if (self.room.2, self.room.3) != (room.width, room.height) {
+            self.room = Self::room_texture(&self.device, room.width, room.height);
+        }
+        Self::write_room(&self.queue, &self.room.0, room);
     }
 
     /// Width the side panel takes from the window, in window pixels.
@@ -580,7 +674,8 @@ impl Gfx {
         });
     }
 
-    /// The CRT shader's bind group: the frame, the params and `previous`.
+    /// The CRT shader's bind group: the frame, the params, `previous` and
+    /// the glass's room.
     fn crt_bind_group(&self, previous: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
         let (_, view, ..) = self.texture.as_ref()?;
         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -598,6 +693,14 @@ impl Gfx {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(previous),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.room.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.room_sampler),
                 },
             ],
         }))

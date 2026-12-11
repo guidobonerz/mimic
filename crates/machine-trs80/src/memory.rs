@@ -26,6 +26,10 @@ pub struct Memory {
     pub vram: Vec<u8>,
     /// The video RAM keeps bit 6 (lowercase modification, Model III).
     pub lowercase: bool,
+    /// Model I with a printer on the printer cable: its status reads at
+    /// `$37E8` (bit 7 busy, 6 paper out, 5 selected, 4 no fault) when no
+    /// Expansion Interface decodes the address. Configuration, not state.
+    pub printer: bool,
 }
 
 impl Memory {
@@ -35,6 +39,7 @@ impl Memory {
             ram: vec![0; ram_bytes],
             vram: vec![0; VRAM_SIZE],
             lowercase,
+            printer: false,
         }
     }
 
@@ -59,6 +64,7 @@ impl Memory {
     /// decodes itself.
     pub fn read(&self, addr: u16) -> u8 {
         match addr {
+            0x37e8..=0x37eb if self.printer => 0x30,
             // Model III: the 14 KB ROM reaches $37FF (its printer is on a port).
             0..=0x37ff => self.rom.get(usize::from(addr)).copied().unwrap_or(0xff),
             0x3c00..=0x3fff => self.vram_read(usize::from(addr - VRAM_BASE)),

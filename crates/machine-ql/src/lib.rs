@@ -60,6 +60,7 @@ pub mod zx8302;
 mod tests;
 
 use cpu_m68k::{Access, Step, TimedBus68, M68000};
+use devices_printer::Printer;
 use drives_other::qlmdv::QlMicrodrive;
 use mimic_core::frame::{FieldParity, FrameRef, OutputType, PixelData, SignalInfo, VideoStandard};
 use mimic_core::input::{InputEvent, InputQueue, InputTarget, TimedInput};
@@ -517,6 +518,8 @@ pub struct Ql {
     board: Board,
     input: InputQueue,
     jam_reported: bool,
+    /// `printer` option: a printer on SER1.
+    printer: Option<Printer>,
 }
 
 impl Ql {
@@ -537,6 +540,8 @@ impl Ql {
             Some(other) => return Err(invalid("roms", other, "stub")),
         };
         let mut m = Self {
+            printer: Printer::from_config(config, devices_printer::Model::Fx80)
+                .map(Printer::lf_returns),
             rom_name,
             cpu: M68000::new(),
             board: Board {
@@ -623,6 +628,13 @@ impl Ql {
         }
         let entered = self.cpu.take_interrupt();
         let frame = std::mem::take(&mut self.board.frame_done);
+        if frame {
+            // What SER1 sent goes to the paper.
+            if let Some(p) = &mut self.printer {
+                self.board.zx.sent[0].drain(..).for_each(|b| p.feed(b));
+                p.frame();
+            }
+        }
         if let Some(dbg) = dbg {
             if let Some(kind) = entered {
                 if dbg.interrupt_armed(kind) {
@@ -1065,8 +1077,17 @@ impl Machine for Ql {
             .map(|d| d as &mut dyn MediaSlot)
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         let b = &self.board;
         w.chunk(*b"QL  ", 1, |w| {
             w.u32(b.ram.len() as u32);
@@ -1146,6 +1167,9 @@ impl Machine for Ql {
         }
         self.cpu = cpu;
         self.input = input;
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

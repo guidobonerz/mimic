@@ -13,6 +13,7 @@
 #![deny(unsafe_code)]
 
 mod audio;
+mod camera;
 mod console;
 mod emu;
 mod footer;
@@ -111,6 +112,9 @@ usage: mimic-desktop [options]
                         + ROM) or C16/Plus/4 (16/32 KB) dump; Atari CAR or
                         raw 8/16 KB ROM; ColecoVision or MSX ROM; NES iNES file;
                         SNES .sfc/.smc; Vectrex .vec/.bin
+  --cart-write          what the machine writes into the cartridge's flash
+                        (EasyFlash) is saved into the CRT file; without it
+                        only the side panel's save does that
   --overlay FILE|none   picture in front of the screen (PNG; the Vectrex's
                         sheets); default: the cartridge's own from
                         ~/.mimic/overlays/<machine>/<cartridge name>.png
@@ -140,6 +144,11 @@ usage: mimic-desktop [options]
                         ntsc-tv, pet-white, pet-green, ctm644, gt65, mac or a
                         .toml file, re-read when it changes (default: the
                         machine's own monitor)
+  --glass AMOUNT        the monitor's front glass mirrors the room, 0 (none)
+                        to 1; over the monitor profile's own `glass`
+  --glass-camera N      the glass mirrors what camera N sees (0 = the first
+                        camera) instead of the built-in room; without
+                        --glass and without `glass` in the profile at 0.3
   --scale N             initial window size in rows per line (default 2;
                         less if the window would not fit the screen)
   --deinterlace MODE    interlaced pictures (Amiga LACE): weave (default, both
@@ -255,9 +264,12 @@ struct Args {
     mounted: Vec<(u8, String)>,
     tape: Option<String>,
     cart: Option<String>,
+    /// `--cart-write`: flash writes go into the cartridge's file.
+    cart_write: bool,
     /// `--overlay FILE|none`.
     overlay: Option<String>,
     crt: Option<String>,
+    glass: Glass,
     deinterlace: Deinterlace,
     rewind_mb: u32,
     cheats_dir: Option<PathBuf>,
@@ -307,8 +319,10 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
         mounted: Vec::new(),
         tape: None,
         cart: None,
+        cart_write: false,
         overlay: None,
         crt: None,
+        glass: Glass::default(),
         deinterlace: Deinterlace::Weave,
         rewind_mb: mimic_debug::session::DEFAULT_BUDGET_MB,
         cheats_dir: None,
@@ -349,6 +363,7 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
             "--usb" => a.usb.push(value("--usb")?),
             "--tape" => a.tape = Some(value("--tape")?),
             "--cart" => a.cart = Some(value("--cart")?),
+            "--cart-write" => a.cart_write = true,
             "--overlay" => a.overlay = Some(value("--overlay")?),
             "--footer" => a.footer = true,
             "--no-panel" => a.panel = false,
@@ -421,6 +436,22 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
                 a.config.options.insert(k.into(), v.into());
             }
             "--crt" => a.crt = Some(value("--crt")?),
+            "--glass" => {
+                let v = value("--glass")?;
+                a.glass.amount = Some(
+                    v.parse::<f32>()
+                        .ok()
+                        .filter(|g| (0.0..=1.0).contains(g))
+                        .ok_or_else(|| format!("--glass {v}: 0 to 1"))?,
+                );
+            }
+            "--glass-camera" => {
+                let v = value("--glass-camera")?;
+                a.glass.camera =
+                    Some(v.parse().map_err(|_| {
+                        format!("--glass-camera {v}: a camera number, 0 = the first")
+                    })?);
+            }
             "--deinterlace" => {
                 let v = value("--deinterlace")?;
                 a.deinterlace = match v.as_str() {
@@ -471,6 +502,29 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
         a.debug = DEFAULT_DEBUG_ADDR.parse().ok();
     }
     Ok(Some(a))
+}
+
+/// `--glass` and `--glass-camera`: the front glass over the monitor
+/// profile's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Glass {
+    amount: Option<f32>,
+    camera: Option<u32>,
+}
+
+impl Glass {
+    /// With a camera and nothing said about the glass: this much.
+    const WITH_CAMERA: f32 = 0.3;
+
+    /// The profile as the command line wants its glass.
+    fn apply(self, mut profile: Profile) -> Profile {
+        if let Some(g) = self.amount {
+            profile.glass = g;
+        } else if self.camera.is_some() && profile.glass <= 0.0 {
+            profile.glass = Self::WITH_CAMERA;
+        }
+        profile
+    }
 }
 
 /// A `--crt` profile file, re-read when it changes so a profile can be
@@ -711,6 +765,7 @@ struct App {
     profile: Profile,
     /// The `--crt` file to re-read when it changes.
     crt_watch: Option<CrtWatch>,
+    glass: Glass,
     scale: u32,
     shared: Arc<Shared>,
     input: Sender<HostEvent>,
@@ -823,6 +878,7 @@ struct Started {
     profile: Profile,
     /// `--crt` named a profile file (not a preset).
     crt_file: Option<PathBuf>,
+    glass: Glass,
     scale: u32,
     shared: Arc<Shared>,
     input: Sender<HostEvent>,
@@ -973,6 +1029,7 @@ impl App {
         self.title = st.title;
         self.profile = st.profile;
         self.crt_watch = st.crt_file.map(CrtWatch::new);
+        self.glass = st.glass;
         self.scale = st.scale;
         self.shared = st.shared;
         self.input = st.input;
@@ -997,6 +1054,7 @@ impl App {
                 self.profile.clone(),
                 self.shared.clone(),
                 self.scale,
+                self.glass.camera,
             ) {
                 Ok(r) => self.render = Some(r),
                 Err(e) => {
@@ -1238,6 +1296,7 @@ impl App {
     fn reload_crt_profile(&mut self) {
         match self.crt_watch.as_mut().and_then(CrtWatch::poll) {
             Some(Ok(p)) => {
+                let p = self.glass.apply(p);
                 eprintln!("monitor profile '{}' reloaded", p.name);
                 if let Some(r) = &self.render {
                     r.set_profile(p.clone());
@@ -1625,6 +1684,7 @@ impl ApplicationHandler for App {
             self.profile.clone(),
             self.shared.clone(),
             self.scale,
+            self.glass.camera,
         ) {
             Ok(r) => self.render = Some(r),
             Err(e) => {
@@ -1979,6 +2039,7 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
         Some(name) => load_profile(name)?,
         None => Profile::default_for(&args.machine),
     };
+    let profile = args.glass.apply(profile);
     // A mouse or paddles in a control port: the captured host mouse drives
     // them (click the window to capture, middle button to release); a light
     // pen or light gun: the host pointer over the picture aims it (no
@@ -2203,6 +2264,7 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
     shared
         .warp_load
         .store(!args.no_warp_load, Ordering::Relaxed);
+    shared.cart_write.store(args.cart_write, Ordering::Relaxed);
     if let Some(speed) = args.speed {
         shared
             .speed
@@ -2217,6 +2279,7 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
         title: format!("mimic — {}", args.machine),
         profile,
         crt_file,
+        glass: args.glass,
         scale: args.scale,
         shared,
         input: tx,
@@ -2326,6 +2389,7 @@ fn run() -> Result<(), String> {
                 title: "mimic — choose a profile".into(),
                 profile: Profile::preset("raw").unwrap_or_default(),
                 crt_file: None,
+                glass: Glass::default(),
                 scale: 1,
                 shared,
                 input: tx,
@@ -2358,6 +2422,7 @@ fn run() -> Result<(), String> {
         shown_title: String::new(),
         profile: st.profile,
         crt_watch: st.crt_file.map(CrtWatch::new),
+        glass: st.glass,
         scale: st.scale,
         shared: st.shared,
         input: st.input,

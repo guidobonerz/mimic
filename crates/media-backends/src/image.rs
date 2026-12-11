@@ -420,6 +420,58 @@ pub fn from_bytes(name: &str, data: Vec<u8>, kind: MediaKind) -> Media {
     }
 }
 
+/// Frames a written cartridge is left alone before [`CartAutosave`] saves
+/// it: a program that erases a flash sector and programs it again is done
+/// by then.
+const AUTOSAVE_FRAMES: u32 = 25;
+
+/// `--cart-write`: what the machine writes into a cartridge's flash
+/// (EasyFlash) goes into the image file by itself, as the flash chips keep
+/// it. Without it the writes stay in memory until the user saves the slot.
+/// The frontend calls [`frame`](Self::frame) after every frame and
+/// [`finish`](Self::finish) before it lets go of the machine; both go
+/// through `MediaSlot::dirty` and `flush` only.
+#[derive(Default)]
+pub struct CartAutosave {
+    /// Frames since the slot was first seen dirty.
+    waited: u32,
+}
+
+impl CartAutosave {
+    /// After a frame: saves the cartridge once it has been dirty for
+    /// [`AUTOSAVE_FRAMES`]. `Some` when it tried, with the slot's name or
+    /// the error.
+    pub fn frame(&mut self, m: &mut dyn Machine) -> Option<Result<String, MediaError>> {
+        let slot = cart_slot(m)?;
+        if !m.media_slot(slot.id)?.dirty() {
+            self.waited = 0;
+            return None;
+        }
+        self.waited += 1;
+        if self.waited < AUTOSAVE_FRAMES {
+            return None;
+        }
+        self.finish(m)
+    }
+
+    /// Saves the cartridge now if it holds something unsaved.
+    pub fn finish(&mut self, m: &mut dyn Machine) -> Option<Result<String, MediaError>> {
+        self.waited = 0;
+        let slot = cart_slot(m)?;
+        let target = m.media_slot(slot.id)?;
+        if !target.dirty() {
+            return None;
+        }
+        Some(target.flush().map(|()| slot.name.to_string()))
+    }
+}
+
+fn cart_slot(m: &dyn Machine) -> Option<mimic_core::media::MediaSlotInfo> {
+    m.media_slots()
+        .into_iter()
+        .find(|s| s.kind == MediaKind::Cartridge)
+}
+
 /// A cartridge image behind a copy-on-write overlay: a CRT file, or a raw
 /// dump in whatever form the machine's expansion port takes (VIC-20 ROM
 /// with load address, C16/Plus/4 16/32 KB ROM), which its slot checks.

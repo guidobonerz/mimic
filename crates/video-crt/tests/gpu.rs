@@ -3,6 +3,7 @@
 //! must match `video_crt::render_size` within a tolerance (the CPU rounds
 //! to 8 bits before its gamma table, the GPU works in floats; curved
 //! edges and mask boundaries may fall on the other side of a pixel).
+//! The front glass mirrors the built-in room in both paths.
 //! Persistence is checked over two frames with a ping-pong pair of
 //! targets, as the desktop draws it.
 //!
@@ -12,6 +13,7 @@
 mod common;
 
 use common::{diff, frame, pattern};
+use video_crt::glass::Room;
 use video_crt::{gpu, signal, Crt, Profile};
 
 struct Gpu {
@@ -20,6 +22,9 @@ struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    /// The built-in room and its sampler (bindings 3 and 4).
+    room: wgpu::TextureView,
+    room_sampler: wgpu::Sampler,
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -69,6 +74,22 @@ impl Gpu {
                     count: None,
                 },
                 texture(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -107,7 +128,44 @@ impl Gpu {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let builtin = Room::builtin();
+        let room = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: builtin.width,
+                height: builtin.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &room,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &builtin.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(builtin.width * 4),
+                rows_per_image: Some(builtin.height),
+            },
+            room.size(),
+        );
+        let room_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         Some(Self {
+            room: room.create_view(&Default::default()),
+            room_sampler,
             device,
             queue,
             pipeline,
@@ -186,6 +244,14 @@ impl Gpu {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&previous_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.room),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&self.room_sampler),
                 },
             ],
         });
@@ -316,6 +382,25 @@ fn shader_matches_the_cpu_path() {
             let out = gpu.draw((&src, common::W, common::H), &profile, &target, &blank);
             let cpu = video_crt::render_size(&frame(&px), &profile, w, h);
             close(&format!("{preset} {w}x{h}"), &out, &cpu.rgb, &mut failures);
+        }
+    }
+    // The front glass: flat and curved, on a monitor with a mask.
+    for (preset, curvature) in [("raw", 0.0), ("1702", 0.04), ("tv", 0.2)] {
+        let mut profile = Profile::preset(preset).unwrap();
+        profile.glass = 0.6;
+        profile.curvature = curvature;
+        let src = source_rgba(&px, &profile);
+        let (w2, h2) = video_crt::cpu::output_size(&frame(&px), &profile, 2);
+        for (w, h) in [(w2, h2), (w2 * 7 / 4, h2 * 7 / 4 + 1)] {
+            let target = gpu.target(w, h);
+            let out = gpu.draw((&src, common::W, common::H), &profile, &target, &blank);
+            let cpu = video_crt::render_size(&frame(&px), &profile, w, h);
+            close(
+                &format!("{preset} glass {w}x{h}"),
+                &out,
+                &cpu.rgb,
+                &mut failures,
+            );
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

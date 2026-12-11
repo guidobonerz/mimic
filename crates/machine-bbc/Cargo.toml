@@ -17,3 +17,4 @@ chips-cbm.workspace = true
 chips-ti.workspace = true
 basic-dialects.workspace = true
 media.workspace = true
+devices-printer.workspace = true

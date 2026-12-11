@@ -14,8 +14,10 @@
 //! motor on) and every drive passes its state on to the next. The ROM
 //! clocks eight bits, the selected drive's 0 first for drive 8.
 //!
-//! The RS-232 port has no host device yet: DTR stays low (a sender waits
-//! until BREAK) and the line is idle.
+//! The RS-232 port takes a printer (the machine's `printer` option): DTR
+//! is then high and the bits the ROM sends on port $F7 while COMMS DATA
+//! is high go to `devices_printer::SerialPrinter`. Without one DTR stays
+//! low (a sender waits until BREAK). Nothing is received.
 //!
 //! Sources: Sinclair ZX Interface 1 and Interface 2 Service Manual; the
 //! Interface 1 ROM (edition 2) read for the port bits it uses (SEL-DRIVE
@@ -46,6 +48,13 @@ impl Interface1 {
         self.select = 0;
         self.control = 0xff;
         self.motors();
+    }
+
+    /// COMMS DATA (port $EF bit 0) is high: port $F7's output bit goes to
+    /// the RS-232 socket, not to the network (the ROM sets it for the
+    /// time of each character it sends).
+    pub fn rs232(&self) -> bool {
+        self.control & 1 != 0
     }
 
     /// Whether this port is the IF1's.

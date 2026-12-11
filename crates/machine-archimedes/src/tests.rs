@@ -206,3 +206,31 @@ fn savestate_round_trip_runs_on_identically() {
     assert_eq!(a.save_state(), b.save_state());
     assert!(b.load_state(&state[..50]).is_err());
 }
+
+#[test]
+fn the_printer_port_prints_and_acknowledges() {
+    let mut config = MachineConfig {
+        model: Some("a310".into()),
+        ..MachineConfig::default()
+    };
+    config.options.insert("roms".into(), "stub".into());
+    config.options.insert("printer".into(), "on".into());
+    let mut m = Archimedes::new(&config).unwrap();
+    m.board.io_write(0x335_0010, b'A', &[]);
+    m.board.io_write(0x335_0018, 0xff, &[]);
+    assert_eq!(m.board.ioc.peek(0x10, 0) & ioc::IRQ_A_PRINTER_ACK, 0);
+    m.board.io_write(0x335_0018, 0xef, &[]);
+    m.board.io_write(0x335_0018, 0xff, &[]);
+    assert_eq!(m.board.printed, [b'A']);
+    assert_ne!(m.board.ioc.peek(0x10, 0) & ioc::IRQ_A_PRINTER_ACK, 0);
+    let s = m.save_state();
+    m.load_state(&s).unwrap();
+    assert_eq!(m.board.printer_data, b'A');
+    let mut dbg = DebugHooks::new();
+    assert_eq!(m.run_frame(&mut dbg), StopReason::FrameDone);
+    assert!(m.printer.as_ref().unwrap().epson().page().is_some());
+    // Without a printer the strobe goes nowhere.
+    let mut m = stub("a310");
+    m.board.io_write(0x335_0018, 0xef, &[]);
+    assert!(m.board.printed.is_empty());
+}

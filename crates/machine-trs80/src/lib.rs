@@ -56,6 +56,7 @@ pub mod stub;
 pub mod video;
 
 use cpu_z80::{Access, TimedBus, IO_BASE, Z80};
+use devices_printer::Printer;
 use memory::Memory;
 use mimic_core::frame::{
     FieldParity, FrameRef, OutputType, PixelData, Rgb8, SignalInfo, VideoStandard,
@@ -111,6 +112,8 @@ struct TrsBus<'a> {
     cass: &'a mut cassette::Cassette,
     ei: Option<&'a mut ei::ExpansionInterface>,
     m3: Option<&'a mut m3::Model3Io>,
+    /// `printer` option: the paper end of the printer port.
+    printer: Option<&'a mut Printer>,
     /// Clocks WAIT held the CPU in this instruction.
     extra: u64,
     cass_in: bool,
@@ -175,6 +178,15 @@ impl Bus for TrsBus<'_> {
                     return;
                 }
             }
+        }
+        // The printer's data latch: `$37E8` on the Model I, port `$F8` on
+        // the Model III; a write strobes the byte into the printer.
+        let latch = match self.m3 {
+            Some(_) => addr >= IO_BASE && (0xf8..=0xfb).contains(&(addr as u8)),
+            None => (0x37e8..=0x37eb).contains(&addr),
+        };
+        if let (true, Some(p)) = (latch, self.printer.as_deref_mut()) {
+            p.feed(v as u8);
         }
         if addr >= IO_BASE {
             if addr as u8 == 0xff {
@@ -251,6 +263,8 @@ pub struct Trs80 {
     cassette: cassette::Cassette,
     ei: Option<ei::ExpansionInterface>,
     m3: Option<m3::Model3Io>,
+    /// `printer` option: the paper end of the printer port.
+    printer: Option<Printer>,
     timing: video::Timing,
     /// CPU clocks since power-on.
     sched: Scheduler,
@@ -330,16 +344,20 @@ impl Trs80 {
         } else {
             video::MODEL_I
         };
+        let printer = Printer::from_config(config, devices_printer::Model::Fx80);
+        let mut mem = Memory::new(rom, ram, lowercase);
+        mem.printer = printer.is_some() && !three;
         let mut m = Self {
             model,
             cpu: Z80::new(),
-            mem: Memory::new(rom, ram, lowercase),
+            mem,
             keys: [0; 8],
             port_ff: 0,
             cass_in: false,
             cassette: cassette::Cassette::default(),
             ei,
             m3: three.then(|| m3::Model3Io::new(CPU_HZ_III)),
+            printer,
             timing,
             sched: Scheduler::new(),
             basic: if role == "level1" {
@@ -406,6 +424,7 @@ impl Trs80 {
                 cass: &mut self.cassette,
                 ei: self.ei.as_mut(),
                 m3: self.m3.as_mut(),
+                printer: self.printer.as_mut(),
                 extra: 0,
                 cass_in: self.cass_in,
                 start,
@@ -437,6 +456,9 @@ impl Trs80 {
                 None => self.port_ff & 0x08 != 0,
             };
             video::render(&self.mem.vram, wide, self.mem.lowercase, &mut self.pixels);
+            if let Some(p) = &mut self.printer {
+                p.frame();
+            }
         }
         if let Some(dbg) = dbg {
             if let Some(kind) = entered {
@@ -739,8 +761,17 @@ impl Machine for Trs80 {
         drives.get_mut(d).map(|d| d as &mut dyn MediaSlot)
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(*b"TRS8", 1, |w| {
             w.u8(self.model as u8);
             w.raw(&self.keys);
@@ -835,6 +866,9 @@ impl Machine for Trs80 {
         }
         if let (Some(io), Some(loaded)) = (&mut self.m3, m3_state) {
             io.restore(loaded);
+        }
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
         }
         Ok(())
     }

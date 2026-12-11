@@ -73,6 +73,7 @@ use beta::BetaDisk;
 use chips_amstrad::ay::Ay;
 use chips_sinclair::spectrum::{self as ula, SpectrumUla, Timing};
 use cpu_z80::{Access, TimedBus, IO_BASE, Z80};
+use devices_printer::SerialPrinter;
 use drives_other::spectrum_tape::SpectrumTape;
 use if1::Interface1;
 use memory::{Memory, BANK, ROM_SIZE};
@@ -248,6 +249,9 @@ impl MediaSlot for SnapSlot {
 
 type Ports = [Option<Box<dyn PortDevice>>; 5];
 
+/// The AY's port A pins with a printer on the RS-232 socket.
+const AY_PINS_READY: u8 = 0xbf;
+
 /// Peripherals reached through I/O ports.
 struct Io<'a> {
     ay: &'a mut Option<Ay>,
@@ -257,6 +261,7 @@ struct Io<'a> {
     ports: &'a mut Ports,
     if1: &'a mut Option<Interface1>,
     beta: &'a mut Option<BetaDisk>,
+    printer: &'a mut Option<SerialPrinter>,
 }
 
 /// The Z80's bus for one instruction.
@@ -314,7 +319,10 @@ impl SpecBus<'_> {
             }
         }
         if let (Some(if1), true) = (self.io.if1.as_mut(), Interface1::claims(port)) {
-            return if1.read(port);
+            let v = if1.read(port);
+            // DTR: the printer on the Interface 1's RS-232 is ready.
+            let dtr = port & 0xff == 0xef && self.io.ay.is_none() && self.io.printer.is_some();
+            return v | u8::from(dtr) << 3;
         }
         if port & 1 == 0 {
             // The EAR level as the ULA samples it.
@@ -339,7 +347,13 @@ impl SpecBus<'_> {
             }
         }
         if self.io.ay.is_some() && port & 0xc002 == 0xc000 {
-            return self.io.ay.as_ref().map_or(0xff, |ay| ay.read(0xff));
+            // Port A's inputs: bit 6 is the RS-232 socket's DTR.
+            let pins = if self.io.printer.is_some() {
+                AY_PINS_READY
+            } else {
+                0xff
+            };
+            return self.io.ay.as_ref().map_or(0xff, |ay| ay.read(pins));
         }
         if port & 0x20 == 0 {
             if let Some(joy) = &self.io.ports[usize::from(PORT_KEMPSTON.0)] {
@@ -378,6 +392,15 @@ impl SpecBus<'_> {
         }
         if let (Some(if1), true) = (self.io.if1.as_mut(), Interface1::claims(port)) {
             if1.write(port, v);
+            // The RS-232 output carries port $F7's bit 0 (1 = space) while
+            // COMMS DATA selects it; otherwise the line rests.
+            if let (None, Some(p)) = (&self.io.ay, self.io.printer.as_mut()) {
+                match port & 0xff {
+                    0xf7 if if1.rs232() => p.line(v & 1 == 0, at),
+                    0xef if !if1.rs232() => p.line(true, at),
+                    _ => {}
+                }
+            }
         }
         if port & 1 == 0 {
             let t = self.ft(at + 3);
@@ -405,6 +428,9 @@ impl SpecBus<'_> {
                         .run_to(at + 3, self.ula, self.io.ay, self.io.tape);
                     if let Some(ay) = self.io.ay {
                         ay.bus_write(2, v);
+                        if let (14, Some(p)) = (ay.addr, self.io.printer.as_mut()) {
+                            p.line(v & 0x08 != 0, at);
+                        }
                     }
                 }
                 _ => {}
@@ -551,6 +577,9 @@ pub struct Spectrum {
     snap: SnapSlot,
     if1: Option<Interface1>,
     beta: Option<BetaDisk>,
+    /// `printer` option: a serial printer on the 128's RS-232 socket
+    /// or, on a 48K, on the Interface 1's.
+    printer: Option<SerialPrinter>,
     field_done_pending: bool,
     /// `autostart=on` and not yet done.
     autostart: bool,
@@ -689,6 +718,13 @@ impl Spectrum {
             }
         };
         let hz = model.cpu_hz();
+        let printer = SerialPrinter::from_config(config, devices_printer::Model::Fx80, hz, 9600)
+            .map_err(ConfigError::Invalid)?;
+        if printer.is_some() && !model.is_128() && if1.is_none() {
+            return Err(ConfigError::Invalid(
+                "printer: a 48K needs if1=on for its RS-232 port".into(),
+            ));
+        }
         let mut ula = SpectrumUla::new(model.timing());
         ula.issue3 = issue3;
         let mut ports: Ports = Default::default();
@@ -729,6 +765,7 @@ impl Spectrum {
             snap: SnapSlot::default(),
             if1,
             beta,
+            printer,
             field_done_pending: false,
             autostart,
             beta_run: (0, 0),
@@ -874,6 +911,7 @@ impl Spectrum {
                     ports: &mut self.ports,
                     if1: &mut self.if1,
                     beta: &mut self.beta,
+                    printer: &mut self.printer,
                 },
                 start,
                 frame_start: self.frame_start,
@@ -896,6 +934,9 @@ impl Spectrum {
                 .run_to(frame_end, &self.ula, &mut self.ay, &mut self.tape);
             self.ula.end_frame(self.mem.screen());
             self.frame_start = frame_end;
+            if let Some(p) = &mut self.printer {
+                p.frame(frame_end);
+            }
             field = true;
         }
         self.cpu.set_int(self.ula.int_active(self.frame_t()));
@@ -1383,8 +1424,17 @@ impl Machine for Spectrum {
         }
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(*b"ZXSP", 1, |w| {
             w.u8(self.model as u8);
             w.bool(self.field_done_pending);
@@ -1507,6 +1557,9 @@ impl Machine for Spectrum {
         self.sound.now = sound_now;
         self.sound.audio = audio;
         self.field_done_pending = field_done_pending;
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

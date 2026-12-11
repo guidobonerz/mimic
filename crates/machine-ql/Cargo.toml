@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 mimic-core.workspace = true
+devices-printer.workspace = true
 cpu-m68k.workspace = true
 devices-input.workspace = true
 drives-other.workspace = true

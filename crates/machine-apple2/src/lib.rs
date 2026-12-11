@@ -83,6 +83,7 @@ pub mod video;
 mod tests;
 
 use cpu_6502::{Config as CpuConfig, Cpu6502, Variant};
+use devices_printer::Printer;
 use drives_other::apple_tape::AppleTape;
 use drives_other::disk2::Disk2;
 use keyboard::Keyboard;
@@ -202,6 +203,36 @@ fn invalid(key: &str, value: &str, choices: &str) -> ConfigError {
     ConfigError::Invalid(format!("{key} option '{value}' ({choices})"))
 }
 
+/// The firmware of the printer card in slot 1 (`--option printer=on`), this
+/// project's own: `PR#1` enters at $C100, which points the output hook CSW
+/// ($36/$37) at $C110; that routine shows the character through the
+/// monitor's COUT1 ($FDF0), writes it without its high bit to the card's
+/// data latch $C090 (the address of Apple's Parallel Interface Card) and
+/// lets a line feed follow a carriage return. BASIC's protocol only: no
+/// Pascal or ProDOS entry points.
+const PRINTER_ROM: [u8; 0x26] = [
+    0x48, // $C100 PHA
+    0xa9, 0x10, // LDA #$10
+    0x85, 0x36, // STA CSWL
+    0xa9, 0xc1, // LDA #$C1
+    0x85, 0x37, // STA CSWH
+    0x68, // PLA
+    0x4c, 0x10, 0xc1, // JMP $C110
+    0xea, 0xea, 0xea, // NOP
+    0x48, // $C110 PHA
+    0x20, 0xf0, 0xfd, // JSR COUT1
+    0x68, // PLA
+    0x48, // PHA
+    0x29, 0x7f, // AND #$7F
+    0x8d, 0x90, 0xc0, // STA $C090
+    0xc9, 0x0d, // CMP #$0D
+    0xd0, 0x05, // BNE $C124
+    0xa9, 0x0a, // LDA #$0A
+    0x8d, 0x90, 0xc0, // STA $C090
+    0x68, // $C124 PLA
+    0x60, // RTS
+];
+
 /// Everything on the bus except the CPU and the game port device.
 struct Board {
     model: Model,
@@ -215,6 +246,9 @@ struct Board {
     /// The Disk II boot PROM (P5) for slot 6.
     disk_rom: Option<Vec<u8>>,
     mb: Option<Mockingboard>,
+    /// `printer` option: a parallel printer card in slot 1 with its
+    /// printer ([`PRINTER_ROM`]).
+    printer: Option<Printer>,
     /// The slot owning $C800–$CFFF (0 = none).
     c8_owner: u8,
     /// The byte the video scanner read this cycle.
@@ -420,6 +454,14 @@ impl Board {
                         }
                     }
                     (6, Some(d)) => d.access(lo & 0x0f, write).unwrap_or(float),
+                    // The printer card's data latch: a write strobes the
+                    // byte into the printer.
+                    (1, _) if lo == 0x90 && !peek => {
+                        if let (Some(p), Some(v)) = (&mut self.printer, write) {
+                            p.feed(v);
+                        }
+                        float
+                    }
                     _ => float,
                 }
             }
@@ -469,6 +511,10 @@ impl Board {
                     },
                     None => float,
                 },
+                1 if self.printer.is_some() => PRINTER_ROM
+                    .get(usize::from(addr as u8))
+                    .copied()
+                    .unwrap_or(0xff),
                 _ => float,
             }
         };
@@ -557,6 +603,10 @@ impl Board {
                 _ => float,
             },
             4 => self.mb.as_ref().map_or(float, |mb| mb.peek(addr as u8)),
+            1 if self.printer.is_some() => PRINTER_ROM
+                .get(usize::from(addr as u8))
+                .copied()
+                .unwrap_or(0xff),
             _ => float,
         }
     }
@@ -767,6 +817,7 @@ impl Apple2 {
                 disk,
                 disk_rom,
                 mb,
+                printer: Printer::from_config(config, devices_printer::Model::Fx80),
                 c8_owner: 0,
                 float: 0,
                 cycle: 0,
@@ -897,6 +948,11 @@ impl Apple2 {
         let irq = self.board.mb.as_ref().is_some_and(Mockingboard::irq);
         self.cpu.set_irq(irq);
         let frame = std::mem::take(&mut self.board.frame_done);
+        if frame {
+            if let Some(p) = &mut self.board.printer {
+                p.frame();
+            }
+        }
         if let Some(dbg) = dbg {
             if let CycleResult::InstrDone { next_pc } = result {
                 if let Some(kind) = self.cpu.take_interrupt() {
@@ -1374,9 +1430,18 @@ impl Machine for Apple2 {
         }
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.board.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
         let b = &self.board;
+        if let Some(p) = &b.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(*b"APL2", 1, |w| {
             w.u8(match self.model {
                 Model::Ii => 0,
@@ -1520,6 +1585,9 @@ impl Machine for Apple2 {
         self.cpu = cpu;
         self.input = input;
         self.frame_done_pending = frame_done_pending;
+        if let Some(p) = &mut self.board.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

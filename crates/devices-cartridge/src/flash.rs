@@ -33,6 +33,10 @@ pub struct Flash {
     state: State,
     /// Something was programmed or erased since the image was loaded.
     pub modified: bool,
+    /// Counts the programming and erasing operations, for telling whether
+    /// the contents changed since they were last saved. Like the contents
+    /// themselves it is not part of the savestate.
+    pub changes: u64,
 }
 
 impl Flash {
@@ -43,6 +47,7 @@ impl Flash {
             data,
             state: State::Read,
             modified: false,
+            changes: 0,
         }
     }
 
@@ -70,20 +75,20 @@ impl Flash {
             (State::Unlock2, 0x555, 0x90) => State::Autoselect,
             (State::Program, _, v) => {
                 self.data[o] &= v;
-                self.modified = true;
+                self.touch();
                 State::Read
             }
             (State::Erase, 0x555, 0xaa) => State::EraseUnlock1,
             (State::EraseUnlock1, 0x2aa, 0x55) => State::EraseUnlock2,
             (State::EraseUnlock2, 0x555, 0x10) => {
                 self.data.fill(0xff);
-                self.modified = true;
+                self.touch();
                 State::Read
             }
             (State::EraseUnlock2, _, 0x30) => {
                 let start = o / SECTOR * SECTOR;
                 self.data[start..start + SECTOR].fill(0xff);
-                self.modified = true;
+                self.touch();
                 State::Read
             }
             (State::Autoselect, _, _) => State::Autoselect,
@@ -100,7 +105,12 @@ impl Flash {
     pub fn erase_sector(&mut self, offset: usize) {
         let start = offset % SIZE / SECTOR * SECTOR;
         self.data[start..start + SECTOR].fill(0xff);
+        self.touch();
+    }
+
+    fn touch(&mut self) {
         self.modified = true;
+        self.changes += 1;
     }
 
     pub fn save(&self, w: &mut StateWriter) {
@@ -142,6 +152,7 @@ mod tests {
         f.write(0x12345, 0x5a);
         assert_eq!(f.peek(0x12345), 0x5a);
         assert!(f.modified);
+        assert_eq!(f.changes, 1);
         // Without the unlock a write does nothing.
         f.write(0x12346, 0x00);
         assert_eq!(f.peek(0x12346), 0xff);

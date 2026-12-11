@@ -17,6 +17,7 @@
 
 use mimic_core::{StateError, StateReader, StateWriter};
 
+pub const IRQ_A_PRINTER_ACK: u8 = 0x04;
 pub const IRQ_A_FLYBACK: u8 = 0x08;
 pub const IRQ_A_POWER_ON: u8 = 0x10;
 pub const IRQ_A_TIMER0: u8 = 0x20;
@@ -115,6 +116,11 @@ impl Ioc {
 
     pub fn firq(&self) -> bool {
         self.status_fiq() & self.mask_fiq != 0
+    }
+
+    /// The printer acknowledged a byte (falling edge on /PACK).
+    pub fn printer_ack(&mut self) {
+        self.irq_a |= IRQ_A_PRINTER_ACK;
     }
 
     /// Vertical flyback began (rising edge on IR).

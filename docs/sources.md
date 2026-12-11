@@ -429,6 +429,7 @@ own section.
 | YUV, square-pixel rates | ITU-R Recommendation BT.601 | `video-crt` |
 | PAL/NTSC subcarrier frequencies, colour burst | PAL and NTSC broadcast standards (ITU-R BT.470) | `video-crt/src/signal.rs` |
 | CRT stage: phosphor masks (shadow mask with delta-gun dot triads, aperture grille, slot mask with in-line guns), halation, barrel curvature, vignette, phosphor decay | No outside document consulted (2026-10-25): the effects follow general knowledge of colour picture tubes; the formulas (triangular phosphor weights, 7-tap glow, the curvature mapping, max-based decay) are this project's own, no shader pack or emulator code was used | `video-crt/src/cpu.rs`, `video-crt/src/shaders/crt.wgsl` |
+| CRT stage: glass (the front glass mirroring the room, optionally a live camera) | No outside document consulted (2026-12-11): the convex-mirror mapping, the share growing towards the rim and the built-in room picture are this project's own; the Y′CbCr-to-RGB conversion of camera pictures uses the ITU-R BT.601 video-range coefficients (1.164, 1.596, 0.392, 0.813, 2.017) from memory; the YUYV and NV12 byte layouts from memory. Read for its API only: the crate `nokhwa` 0.10.11 with `nokhwa-core` 0.1.9 (Apache-2.0; `types.rs`: `RequestedFormat::fulfill`, `FrameFormat`; `camera.rs`), used as a dependency, no code copied | `video-crt/src/glass.rs`, `mimic-desktop/src/camera.rs`, `mimic-web/www/mimic.js` |
 | Host key names | W3C *UI Events KeyboardEvent code values* | `mimic-input`, `mimic-desktop`, `mimic-preview` |
 | VICE binary monitor protocol | VICE manual, chapter "Binary monitor" (API version 2) | `mimic-debug/src/vice.rs` |
 | Symbol files | VICE monitor label files; KickAssembler `.sym` format | `mimic-debug/src/symbols.rs` |
@@ -565,6 +566,14 @@ Pages fetched or searched while building (beyond the documents above):
 | Atari SIO printer | Atari 400/800 OS Manual; checked through the OS's SIOV | `drives-other::sio` |
 | CPC printer port &EFxx, bit 7 strobe, PPI port B bit 6 busy | CPCWiki, "Amstrad/Schneider Printer Control Codes" and port notes; checked through the firmware's MC PRINT CHAR | `machine-cpc` |
 | Amiga parallel port on CIA-A port B, /PC strobe, /FLAG ack, CIA-B PA0–2 | Amiga Hardware Reference Manual | `machine-amiga` |
+| TRS-80 printer: status and data latch at `$37E8` (Model I) and port `$F8` (Model III), status bits 7–4 | The sources of the Expansion Interface and the Model III I/O above; checked through LPRINT of Level II and Model III BASIC (`printers` test) | `machine-trs80` |
+| MSX printer port: `$90` bit 0 /STROBE (write), bit 1 BUSY (read), `$91` data | *The MSX Red Book*, "Printer port", from memory; checked through LPRINT of a real MSX1 BIOS | `machine-msx` |
+| BBC Micro printer port: user VIA port A, CA2 strobe (the VIA's pulse mode), CA1 acknowledge | *The Advanced User Guide for the BBC Micro*, the printer connector and the 6522 chapter, from memory; checked through `*FX5,1` and `VDU 2` on MOS 1.20, 2.00 and 3.20 | `machine-bbc` |
+| Archimedes printer port: data latch `$3350010`, /STROBE on latch B bit 4, /ACK on IOC IRQ A bit 2 | Acorn A300/A400 Series Service Manual (I/O map), from memory; the VL86C410 chapter of the ARM Family Data Manual for the interrupt bit. Not checked with RISC OS | `machine-archimedes`, `chips-acorn::ioc` |
+| Apple II printer card: the data latch at `$C090` in slot 1 as on Apple's Parallel Interface Card; CSW `$36/$37`, COUT1 `$FDF0` | Apple II Reference Manual (monitor entry points, slot I/O addresses); the firmware is this project's own; checked through `PR#1` on the II+, IIe and enhanced IIe | `machine-apple2` |
+| ZX Spectrum 128 RS-232: AY register 14 bit 3 is the data out (set = mark), bit 6 of its inputs low = the device is ready; 9600 baud, 8 bits, 2 stop bits | Observed: what the 128 and +2 ROMs write for `LPRINT` (the bit times and levels of a known character) | `machine-spectrum` |
+| Interface 1 RS-232: port `$F7` bit 0 is the data out (1 = space) while port `$EF` bit 0 (COMMS DATA) is high, DTR on `$EF` bit 3 | Observed: what the Interface 1 ROM (edition 2) writes for `OPEN #3;"t"` and `LPRINT`; the port bits as already listed for the Interface 1 | `machine-spectrum::if1` |
+| QL SER1 as a printer port | The ZX8302's transmitter as already built; QDOS ends lines with LF alone (QL User Guide, "Concepts": devices), hence the printer's carriage return on LF; checked through `OPEN #3,ser1` on Minerva | `machine-ql` |
 
 ## Software dependencies
 

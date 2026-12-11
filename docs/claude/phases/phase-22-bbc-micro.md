@@ -40,3 +40,5 @@ Done 2026-11-11: M7 — graphics views (`machine-bbc/src/gfx.rs`): `screen` (the
 - M7 Frontends, debugger targets, graphics views, docs, screenshot. Gate.
 
 BASIC debugger (2026-11-20, Phase 35 M7): BBC BASIC II (Model B, B+) and IV (Master) are decoded for the debugger (`basic-dialects::bbc`, gate test `basic_debug` `bbc`).
+
+Printer (2026-12-11): `--option printer=on` puts the generic printer on the printer port (user VIA port A, strobe on CA2 in the VIA's pulse mode or by hand, the acknowledge on CA1); `*FX5,1`, `VDU 2` print on the B, the B+ and the Master (test `printers`).

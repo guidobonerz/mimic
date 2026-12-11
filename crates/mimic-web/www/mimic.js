@@ -49,6 +49,10 @@ worker.onmessage = (e) => {
       latestFrame = { w: m.w, h: m.h, rgba: new Uint8Array(m.rgba), params: m.params, aspect: m.aspect, zoom: m.zoom };
       newFrame = true;
       break;
+    case "room":
+      builtinRoom = { w: m.w, h: m.h, rgba: new Uint8Array(m.rgba) };
+      roomDirty = true;
+      break;
     case "stats":
       if (running) say(`${info.machine} · ${m.fps} fps${paused ? " · paused" : ""}`);
       break;
@@ -414,11 +418,13 @@ void main() {
 // params: see video_crt::gpu::params (20 floats as 5 vec4):
 // [0] src_size.xy out_size.zw, [1] tint.xyz scanlines.w,
 // [2] gamma.x persistence.y origin.zw, [3] mask_kind.x mask_strength.y
-// mask_pitch.z bloom.w, [4] curvature.x vignette.y glow.z.
+// mask_pitch.z bloom.w, [4] curvature.x vignette.y glow.z glass.w.
 const CRT_FRAGMENT = `#version 300 es
 precision highp float;
 uniform sampler2D source;
 uniform sampler2D previous;
+// The room the front glass mirrors (already mirrored), linear, clamped.
+uniform sampler2D room;
 uniform vec4 u[5];
 out vec4 color;
 
@@ -480,6 +486,7 @@ void main() {
   vec2 screen = vec2(gl_FragCoord.x, out_size.y - gl_FragCoord.y) - u[2].zw;
   vec2 p = screen;
   vec2 c = p * 2.0 / out_size - 1.0;
+  vec2 c0 = c;
   vec3 lit = vec3(0.0);
   float cover = 1.0;
   float k = clamp(u[4].x, 0.0, 0.25);
@@ -514,6 +521,14 @@ void main() {
     float vignette = clamp(u[4].y, 0.0, 1.0);
     if (vignette > 0.0) lit = lit * max(1.0 - vignette * 0.5 * dot(c, c), 0.0);
     lit = lit * cover;
+  }
+  float glass = clamp(u[4].w, 0.0, 1.0);
+  if (glass > 0.0) {
+    // A convex mirror in front of everything (glass.rs; BULGE 0.04).
+    float r2 = dot(c0, c0);
+    float g = 0.04;
+    vec2 uv = vec2(0.5) + 0.5 * c0 * ((1.0 + g * r2) / (1.0 + 2.0 * g));
+    lit = lit + textureLod(room, uv, 0.0).rgb * (glass * cover * (0.125 + 0.0625 * r2));
   }
   vec3 o = pow(clamp(lit, vec3(0.0), vec3(1.0)), vec3(1.0 / max(u[2].x, 0.01)));
   float keep = clamp(u[2].y, 0.0, 1.0);
@@ -559,12 +574,63 @@ function initGl() {
     crtSource: gl.getUniformLocation(crt, "source"),
     crtPrevious: gl.getUniformLocation(crt, "previous"),
     crtU: gl.getUniformLocation(crt, "u"),
-    source: texture(), previous: texture(),
+    crtRoom: gl.getUniformLocation(crt, "room"),
+    source: texture(), previous: texture(), room: texture(),
     sourceSize: "", previousSize: "",
   };
+  // The room is interpolated; a single dark pixel until the wasm's arrives.
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
   gl.bindVertexArray(gl.createVertexArray());
   gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.BLEND);
+}
+
+// ---- the monitor's front glass ------------------------------------------------
+// The slider is the profile's `glass`; the room it mirrors is the wasm's
+// built-in one or, with "Camera", what the camera sees: drawn mirrored
+// into a small canvas every picture and uploaded as the room texture.
+// The camera's pictures never leave the page.
+let builtinRoom = null, roomDirty = false, camera = null;
+const cameraCanvas = document.createElement("canvas");
+async function setCamera(on) {
+  if (camera) {
+    camera.srcObject.getTracks().forEach((t) => t.stop());
+    camera = null;
+    roomDirty = true;
+  }
+  if (!on) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+    const v = document.createElement("video");
+    v.srcObject = stream;
+    v.muted = true;
+    v.playsInline = true;
+    await v.play();
+    camera = v;
+    if (Number($("glass").value) === 0) $("glass").value = 0.3;
+  } catch (e) {
+    $("glasscam").checked = false;
+    say("camera: " + e.message, true);
+  }
+}
+function uploadRoom() {
+  const g = glState;
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, g.room);
+  if (camera && camera.videoWidth) {
+    const w = 320, h = Math.max(2, Math.round(320 * camera.videoHeight / camera.videoWidth));
+    if (cameraCanvas.width !== w || cameraCanvas.height !== h) { cameraCanvas.width = w; cameraCanvas.height = h; }
+    const c = cameraCanvas.getContext("2d");
+    // mirrored left to right, as glass shows the viewer
+    c.setTransform(-1, 0, 0, 1, w, 0);
+    c.drawImage(camera, 0, 0, w, h);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cameraCanvas);
+  } else if (roomDirty && builtinRoom) {
+    roomDirty = false;
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, builtinRoom.w, builtinRoom.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, builtinRoom.rgba);
+  }
 }
 
 function paint() {
@@ -621,9 +687,15 @@ function paint() {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, cw, ch, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     g.previousSize = osize;
   }
+  const glass = Number($("glass").value);
+  if (glass > 0) params[19] = glass;
+  uploadRoom();
+  // back to the unit of `previous`: the copy below goes into it
+  gl.activeTexture(gl.TEXTURE1);
   gl.useProgram(g.crt);
   gl.uniform1i(g.crtSource, 0);
   gl.uniform1i(g.crtPrevious, 1);
+  gl.uniform1i(g.crtRoom, 2);
   gl.uniform4fv(g.crtU, params);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   if (params[9] > 0) gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, cw, ch);
@@ -794,7 +866,8 @@ canvas.addEventListener("contextmenu", (e) => { if (document.pointerLockElement 
 
 function loop() {
   requestAnimationFrame(loop);
-  if (newFrame) paint();
+  // a camera in the glass moves also while the machine's picture stands
+  if (newFrame || (camera && Number($("glass").value) > 0)) paint();
   if (running && !paused) pollPads();
 }
 
@@ -873,6 +946,8 @@ function wire() {
     try { await call("crt", { name: crtValue() }); }
     catch (e) { say(e.message, true); }
   };
+  $("glass").oninput = () => { newFrame = true; };
+  $("glasscam").onchange = () => setCamera($("glasscam").checked);
   $("overlay").onchange = async () => {
     if (!running) return;
     try { await call("overlay", { path: $("overlay").value }); }
@@ -934,8 +1009,9 @@ function wire() {
   await showFiles();
   say("choose a machine, add its ROMs (or use the built-in test ROMs) and press Start");
   requestAnimationFrame(loop);
-  // ?machine=c64&videoformat=ntsc&options=roms=stub,ram=8k&crt=raw&start=1 starts at once.
+  // ?machine=c64&videoformat=ntsc&options=roms=stub,ram=8k&crt=raw&glass=0.3&start=1 starts at once.
   const q = new URLSearchParams(location.search);
+  if (q.get("glass")) $("glass").value = q.get("glass");
   if (q.get("machine")) {
     $("machine").value = q.get("machine");
     showModels();

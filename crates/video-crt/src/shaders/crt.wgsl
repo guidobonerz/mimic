@@ -1,12 +1,13 @@
 // CRT stage, GPU path. Same model as the CPU path (src/cpu.rs, step by
 // step): curvature with a soft, round-cornered edge of the picture, linear horizontal resampling, scanlines whose beam
 // width follows brightness, bloom from a fixed 7-tap glow, tint, phosphor
-// mask in screen pixels, vignette, output gamma, and persistence against
-// the previous output. Drawn as one full-screen triangle into a target
+// mask in screen pixels, vignette, the room mirrored in the front glass
+// (src/glass.rs), output gamma, and persistence against the previous output. Drawn as one full-screen triangle into a target
 // sized from the signal metadata (not the window).
 //
 // Cost per pixel: 2 texel loads for the beam, 14 for the glow (only with
-// bloom), 1 for the previous output (only with persistence); no loops.
+// bloom), 1 for the previous output (only with persistence), 1 filtered
+// sample of the room (only with glass); no loops.
 
 struct Params {
     // Source frame size in pixels.
@@ -28,13 +29,18 @@ struct Params {
     curvature: f32,
     vignette: f32,
     glow: f32,
-    _pad1: f32,
+    // The front glass as a mirror, 0 = none (`room` unused).
+    glass: f32,
 };
 
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Params;
 // The previous output (same size as the output rectangle, at 0,0).
 @group(0) @binding(2) var previous: texture_2d<f32>;
+// The room the glass mirrors (already mirrored, any size) and its linear,
+// clamping sampler.
+@group(0) @binding(3) var room: texture_2d<f32>;
+@group(0) @binding(4) var room_sampler: sampler;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -115,6 +121,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let screen = in.position.xy - params.origin;
     var p = screen;
     var c = p * 2.0 / params.out_size - 1.0;
+    let flat = c;
     var lit = vec3<f32>(0.0);
     var cover = 1.0;
     let k = clamp(params.curvature, 0.0, 0.25);
@@ -155,6 +162,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             lit = lit * max(1.0 - vignette * 0.5 * dot(c, c), 0.0);
         }
         lit = lit * cover;
+    }
+    let glass = clamp(params.glass, 0.0, 1.0);
+    if (glass > 0.0) {
+        // A convex mirror in front of the picture, not beside it (BULGE in
+        // glass.rs).
+        let r2 = dot(flat, flat);
+        let g = 0.04;
+        let uv = vec2<f32>(0.5) + 0.5 * flat * ((1.0 + g * r2) / (1.0 + 2.0 * g));
+        lit = lit + textureSampleLevel(room, room_sampler, uv, 0.0).rgb * (glass * cover * (0.125 + 0.0625 * r2));
     }
     var out = pow(clamp(lit, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / max(params.gamma, 0.01)));
     let keep = clamp(params.persistence, 0.0, 1.0);

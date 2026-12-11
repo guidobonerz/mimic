@@ -2,7 +2,8 @@
 //! stage ([`signal`]: composite PAL/NTSC, S-Video, PAL delay line,
 //! monochrome), the field stage ([`field`]: interlace weave/bob), then
 //! the CRT stage: aspect correction, scaling, curvature, scanlines, bloom,
-//! phosphor mask, vignette, gamma and phosphor persistence (see [`cpu`]).
+//! phosphor mask, vignette, the mirroring front glass ([`glass`]), gamma and
+//! phosphor persistence (see [`cpu`]).
 //!
 //! The signal stage runs on the CPU for every frontend. The CRT stage has
 //! two paths with the same model: [`cpu::render`] (deterministic, for
@@ -14,6 +15,7 @@
 
 pub mod cpu;
 pub mod field;
+pub mod glass;
 pub mod overlay;
 pub mod phosphor;
 pub mod profile;
@@ -38,7 +40,10 @@ pub mod gpu {
     /// is the top-left corner of the output rectangle (`out`) in the
     /// render target, for letterboxing. Binding 2 (`previous`) is read
     /// only when the profile's persistence is above 0; it holds the last
-    /// output at (0, 0) with the size of `out`.
+    /// output at (0, 0) with the size of `out`. Bindings 3 and 4 are the
+    /// room the front glass mirrors ([`crate::glass::Room`], a filterable
+    /// texture) and its linear, clamping sampler, read only when the
+    /// profile's `glass` is above 0.
     pub fn params(
         profile: &Profile,
         src: (u32, u32),
@@ -65,7 +70,7 @@ pub mod gpu {
             profile.curvature,
             profile.vignette,
             profile.glow,
-            0.0,
+            profile.glass,
         ]
     }
 
@@ -151,6 +156,8 @@ mod tests {
             ("bloom", 15),
             ("curvature", 16),
             ("vignette", 17),
+            ("glow", 18),
+            ("glass", 19),
         ];
         for (name, index) in expect {
             assert_eq!(offset(name), index, "{name}");
@@ -163,11 +170,13 @@ mod tests {
             bloom: 0.75,
             curvature: 0.125,
             vignette: 0.375,
+            glass: 0.625,
             ..Profile::default()
         };
         let v = gpu::params(&p, (1, 1), (1, 1), (0, 0));
         assert_eq!(&v[12..18], &[2.0, 0.5, 2.5, 0.75, 0.125, 0.375]);
         assert_eq!(v[9], 0.25);
+        assert_eq!(v[19], 0.625);
         assert_eq!(gpu::params_bytes(&p, (1, 1), (1, 1), (0, 0)).len(), 80);
     }
 }

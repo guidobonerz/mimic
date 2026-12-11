@@ -16,3 +16,5 @@ TRS-80, begun 2026-11-09 (user choices: Model I + III with the Expansion Interfa
 
 - **Sinclair ZX81** (Phase 10): reuses `cpu-z80`; the CPU itself generates the display (NMI/HALT-driven, ULA counts lines), 1 KB/16 KB RAM, tape via ear/mic; ROM user-supplied.
 - **Tandy TRS-80 Model I/III** (Phase 10): reuses `cpu-z80`; memory-mapped text screen with block graphics, keyboard matrix in the address space, cassette, Expansion Interface / FDC 1771/1793 floppies (DMK/JV1/JV3 images); ROMs user-supplied.
+
+Printer (2026-12-11): `--option printer=on` puts the generic printer of `devices-printer` on the printer latch (`$37E8` on the Model I, with or without the Expansion Interface; port `$F8` on the Model III); LPRINT prints on both (test `printers`).

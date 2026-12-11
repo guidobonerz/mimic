@@ -115,6 +115,13 @@ pub trait ExpansionCart: Send {
         None
     }
 
+    /// A number that changes whenever [`written_image`](Self::written_image)
+    /// would: the slot tells with it whether the image holds something not
+    /// saved yet. 0 for cartridges that cannot be written.
+    fn written_changes(&self) -> u64 {
+        0
+    }
+
     fn save(&self, w: &mut StateWriter);
 
     /// Atomic: nothing changes unless the whole state is valid.

@@ -38,6 +38,7 @@ table(["Machine id", "Machine", "Models (`--model`)", "Video (`--videoformat`)"]
      "`500` (default), `1000`, `2000`, `500plus`, `1200`", "`pal` (default), `ntsc`"],
     ["`zx81`", "Sinclair ZX81 / Timex Sinclair 1000", "`zx81` (default, PAL), `ts1000` (NTSC)", "–"],
     ["`spectrum`", "Sinclair ZX Spectrum", "`48k` (default), `128k`, `plus2`", "–"],
+    ["`ql`", "Sinclair QL", "`ql`", "–"],
     ["`coleco`", "ColecoVision", "–", "`ntsc` (default), `pal`"],
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (default by the region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
@@ -155,6 +156,8 @@ table(["Folder", "Machine", "ROMs (example names and sizes)"], [
     ["`zx81/`", "ZX81", "`zx81.rom` (8 KB)"],
     ["`spectrum/`", "ZX Spectrum", "`Spec48.rom` (16 KB), `spec128.rom`, `specp2.rom` (32 KB each); "
      "optional `mf128.rom` (Multiface 128), `specif1.rom` (Interface 1)"],
+    ["`ql/`", "Sinclair QL", "QDOS `ql_js.rom` or `ql_jm.rom`, or Minerva "
+     "(`minerva*.bin`/`.rom`, e.g. `Minerva_1.98a1.bin`); 48 KB each, one is enough"],
     ["`coleco/`", "ColecoVision", "`coleco.rom` (8 KB BIOS)"],
     ["`kc85/`", "Robotron KC85", "CAOS and BASIC per model under KCemu's names: `hc900.852`; "
      "`caos__e0.853`, `basic_c0.853`; `caos__e0.854`, `caos__c0.854`, `basic_c0.854`; "
@@ -638,8 +641,38 @@ are hotkeys with it; `"` is AltGr+P), Backspace = DELETE, the cursor keys = CAPS
 Escape = BREAK, `.` and `,` as on the keys. The Multiface 128's red
 button is the panel's MULTIFACE; the Interface 1's Microdrives take MDR
 cartridges (`--disk`, `FORMAT "m";1;"name"`, `SAVE *"m";1;"file"`,
-`CAT 1`, `LOAD *"m";1;"file"`). The RS-232 port has no host device
-yet.""")
+`CAT 1`, `LOAD *"m";1;"file"`). With `--option printer=on` a printer
+hangs on the RS-232 socket of the 128K and the +2 (`LPRINT`, `LLIST`), on a
+48K on the Interface 1's (`OPEN #3;"t"`, then `LPRINT`); nothing is
+received there.""")
+
+h2("Sinclair QL")
+p("""The Sinclair QL of 1984: a 68008 at 7.5 MHz, 128 KB of RAM (640 KB with
+the 512 KB expansion), 512 × 256 pixels in four or 256 × 256 in eight
+colours, two Microdrives, sound through BEEP and two joystick ports. ROMs in
+the `ql` subfolder of the ROM folder: QDOS `ql_js.rom` or `ql_jm.rom`, or
+the free Minerva (`minerva*.bin`); one is enough. After its memory test the
+QL asks for the screen: F1 (monitor, 512 pixels) or F2 (TV); then SuperBASIC
+is ready.""")
+table(["Option", "Values"], [
+    ["`rom`", "`js`, `jm` or `minerva` (default: the first one present)"],
+    ["`ram`", "`128k` (default) or `640k` (with the 512 KB expansion)"],
+    ["`printer`", "`on`: a printer on SER1 (`OPEN #3,ser1`, then `PRINT #3,…`); "
+     "`printermodel=fx80|p6|imagewriter`"],
+    ["`roms`", "`stub`: an own test program in place of QDOS"],
+], [0.22, 0.78])
+p("""Microdrive cartridges are `.mdv` images (255 sectors of 686 bytes) and go
+into MDV1 and MDV2 with `--disk`; a file of zero bytes is a blank cartridge
+that `FORMAT mdv1_name` formats. `DIR mdv1_`, `LOAD mdv1_name`,
+`SAVE mdv1_name` and `LRUN mdv1_boot` work as on the real machine; with a
+cartridge holding a file `boot` in MDV1 when F1 or F2 is pressed, the QL
+starts it by itself. Keys as on a British QL: the key left of 1 is the £
+key, F1 to F5, Ctrl = CTRL, Alt = ALT. Combinations such as CTRL + ← are
+pressed one after the other as on the QL (hold CTRL first, then the key).
+The joystick ports `ctl1` (acts like the cursor keys and the space bar) and
+`ctl2` (like F1 to F5) map to keys or gamepads as on the other machines.
+The console panel has RESET and POWER. Not built yet: SER2 and receiving on the serial
+ports, the network and the ROM cartridge port.""")
 
 h2("Sega SG-1000 and SC-3000")
 p("""The SG-1000 and SG-1000 II consoles and the SC-3000 and SC-3000H
@@ -1098,6 +1131,16 @@ vignette and the persistence of the phosphor (a trail behind moving
 objects, as on the green PET and GT65 monitors). The same picture comes out
 of the graphics card in the desktop program and of the processor in
 snapshots, the preview and the web version.""")
+p("""**Mirroring glass.** With `glass` (0 to 1) the tube's front glass
+mirrors the room in front of the monitor, most in the dark parts of the
+picture and towards its rim: a built-in room with a window and a lamp. No
+preset has glass; `--glass 0.3` in the desktop program, `glass = 0.3` in a
+profile of your own or the **Glass** slider of the web page turn it on. As
+a special effect the glass mirrors a **live camera**: `--glass-camera 0`
+(the computer's first camera) in the desktop program, the **Camera** box on
+the web page. The camera's pictures go to the display only; they are
+neither stored nor sent, and the machine does not see them. Snapshots and
+the preview always show the built-in room.""")
 p("""Own profiles are TOML files that start from a preset and change single
 values (`base = "1084s"` …), loaded with `--crt myprofile.toml`. The desktop
 program re-reads such a file when it changes, so a profile can be tuned
@@ -1325,6 +1368,7 @@ table(["Machine id", "Machine", "Models (`--model`)", "Video formats (`--videofo
      "`1200` (AGA)", "`pal` (default), `ntsc`"],
     ["`zx81`", "Sinclair ZX81 / TS1000", "`zx81` (default), `ts1000`", "–"],
     ["`spectrum`", "Sinclair ZX Spectrum", "`48k` (default), `128k`, `plus2`", "–"],
+    ["`ql`", "Sinclair QL", "`ql`", "–"],
     ["`coleco`", "ColecoVision", "–", "`ntsc` (default), `pal`"],
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (default by the region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
@@ -1441,6 +1485,12 @@ table(["Flag", "Meaning"], [
      "`tv`, `pal-tv`, `ntsc-tv`, `pet-white`, `pet-green`, `ctm644`, `gt65`, `mac`, "
      "`logophor`, `logophor-scope`, `vectrex` or a `.toml` file, which is re-read when it changes. Default: the machine's own "
      "monitor."],
+    ["`--glass AMOUNT`", "The tube's glass mirrors the room, 0 (off) to 1; goes before the "
+     "monitor profile's `glass`."],
+    ["`--glass-camera N`", "The glass mirrors what camera N sees (0 = the first) instead of "
+     "the built-in room; without `--glass` and without `glass` in the profile at 0.3. "
+     "Uncompressed camera formats (YUYV, NV12, RGB); when the camera cannot be opened "
+     "the built-in room stays."],
     ["`--deinterlace MODE`", "Interlaced pictures (Amiga LACE): `weave` (default, "
      "both fields interleaved) or `bob` (the current field's lines doubled); Ctrl+I "
      "switches at run time."],
@@ -1586,9 +1636,12 @@ table(["Key", "Machines", "Values"], [
     ["`joy1`, `joy2`", "CPC", "`joystick`, `amx` (mouse on joy1), `none`; `joy2` "
      "daisy-chains a second stick"],
     ["`expansion`", "CPC", "`lightpen`"],
-    ["`printer`", "C64, C128, VIC-20, C16/Plus/4, PET, CPC, Amiga, Atari 8-bit, Mac",
+    ["`printer`", "C64, C128, VIC-20, C16/Plus/4, PET, MEGA65, CPC, Amiga, Atari 8-bit, Mac, "
+     "TRS-80, MAX-80, MSX, BBC Micro, Archimedes, Apple II, ZX Spectrum, QL",
      "`on`, or the device number `4`/`5` on the Commodore serial bus; "
-     "`printermodel=fx80|p6|imagewriter`"],
+     "`printermodel=fx80|p6|imagewriter`. Apple II: a printer card in slot 1 "
+     "(`PR#1`); Spectrum: the 128/+2's RS-232, on a 48K the Interface 1's "
+     "(`if1=on`), `printerbaud=9600`; QL: SER1"],
 ], [0.14, 0.26, 0.6])
 h2("Commodore 8-bit")
 table(["Key", "Machine", "Values"], [
@@ -1645,6 +1698,7 @@ table(["Key", "Values"], [
 h2("Other machines")
 table(["Key", "Machine", "Values"], [
     ["`crtc`", "CPC", "`0`, `1`, `2`: the CRTC type"],
+    ["`rom`, `ram`", "QL", "`js|jm|minerva`; `128k|640k`"],
     ["`dos`", "CPC", "`amsdos`, `parados`, `none`"],
     ["`ram`, `lc`, `aux`", "Apple II", "`4k` … `48k`; language card `on|off` (II/II+); "
      "auxiliary memory `64k|1k|none` (IIe)"],
@@ -1777,6 +1831,8 @@ table(["Key", "Meaning", "Command-line equivalent"], [
     ["`display.footer`, `display.panel`", "Status footer shown; console panel open.",
      "`--footer`, `--no-panel`"],
     ["`display.deinterlace`", "`weave` or `bob`.", "`--deinterlace`"],
+    ["`display.glass`", "Mirroring front glass, `\"0\"` to `\"1\"` (desktop).", "`--glass`"],
+    ["`display.glass_camera`", "Number of the camera the glass mirrors (desktop).", "`--glass-camera`"],
     ["`input.joykeys`", "`cursor`, `numpad` or `off`.", "`--joykeys`"],
     ["`input.joyport`", "Port the keyboard joystick and gamepad play.", "`--joyport`"],
     ["`input.speed`", "Times real time, 1 to 10; -2 to -4: that many times slower; 0: warp.", "`--speed`"],
@@ -1831,7 +1887,9 @@ table(["Area", "What it does"], [
     ["State", "**Save state** downloads a `.mimicstate` file, **Load state…** restores "
      "one; **Profiles…** reads a `profiles.yaml` and lists its profiles."],
     ["Header", "**Pause**, **Reset** (Shift+click: power cycle), the **Sound** box, "
-     "the **Monitor** choice (raw pixels, the machine's monitor, lite) and the "
+     "the **Monitor** choice (raw pixels, the machine's monitor, lite), the "
+     "**Glass** slider (mirroring tube glass, with a monitor) with its **Camera** box "
+     "(the camera is mirrored in the glass; the browser asks for permission) and the "
      "**Scale** (1–4)."],
     ["Console panel", "Below the picture: the machine's buttons and switches, as in "
      "the desktop."],
@@ -1860,6 +1918,7 @@ table(["Parameter", "Meaning"], [
     ["`options=KEY=VALUE,...`", "Machine options separated by commas."],
     ["`crt=raw|default|lite`", "The monitor: sharp pixels, the machine's own monitor "
      "profile, or the lite preset."],
+    ["`glass=0…1`", "The mirroring tube glass (the **Glass** slider), e.g. `glass=0.3`."],
     ["`start=1`", "Start without pressing the button (the ROMs must already be in "
      "the browser's storage, or `options=roms=stub`)."],
 ], [0.3, 0.7])

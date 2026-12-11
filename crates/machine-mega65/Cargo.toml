@@ -14,6 +14,7 @@ cpu-45gs02.workspace = true
 chips-cbm.workspace = true
 devices-input.workspace = true
 drives-cbm.workspace = true
+devices-printer.workspace = true
 
 [dev-dependencies]
 media.workspace = true

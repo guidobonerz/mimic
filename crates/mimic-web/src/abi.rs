@@ -227,6 +227,22 @@ pub extern "C" fn mimic_crt_params_ptr() -> usize {
     with(|a| a.emu.crt_params().map_or(0, |p| p.as_ptr() as usize))
 }
 
+/// The room the monitor's front glass mirrors without a camera
+/// (`video_crt::glass::Room::builtin`): RGBA bytes, the size from
+/// [`mimic_glass_room_size`]. The page keeps it as the CRT shader's
+/// `room` texture.
+#[no_mangle]
+pub extern "C" fn mimic_glass_room_ptr() -> usize {
+    video_crt::glass::Room::builtin().rgba.as_ptr() as usize
+}
+
+/// The built-in room's size: width in the high 16 bits, height below.
+#[no_mangle]
+pub extern "C" fn mimic_glass_room_size() -> u32 {
+    let room = video_crt::glass::Room::builtin();
+    room.width << 16 | room.height
+}
+
 #[no_mangle]
 pub extern "C" fn mimic_frame_width() -> u32 {
     with(|a| a.emu.frame().map_or(0, |(_, w, _)| w))

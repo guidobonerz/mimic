@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use video_crt::Profile;
 use winit::window::Window;
 
+use crate::camera::Camera;
 use crate::emu::Shared;
 use crate::gfx::Gfx;
 
@@ -75,7 +76,17 @@ impl Renderer {
         profile: Profile,
         shared: Arc<Shared>,
         scale: u32,
+        camera: Option<u32>,
     ) -> Result<Self, String> {
+        // `--glass-camera`: the camera's pictures become the glass's room.
+        let camera = match camera.map(Camera::start) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(e)) => {
+                eprintln!("{e}");
+                None
+            }
+            None => None,
+        };
         let gfx = Gfx::new(window, profile)?;
         let inner = Arc::new(Inner {
             shared,
@@ -86,7 +97,7 @@ impl Renderer {
         let worker = inner.clone();
         let thread = thread::Builder::new()
             .name("render".into())
-            .spawn(move || run(gfx, &worker, scale))
+            .spawn(move || run(gfx, &worker, scale, camera.as_ref()))
             .map_err(|e| format!("render thread: {e}"))?;
         Ok(Self {
             inner,
@@ -240,7 +251,7 @@ fn apply_commands(gfx: &mut Gfx, inner: &Inner, before_acquire: bool) {
 /// FIFO presents in bursts, so the blanks seen jitter and frames may
 /// queue up: a late frame is waited for a few ms, a backlog of more than
 /// one is skipped.)
-fn run(mut gfx: Gfx, inner: &Inner, scale: u32) {
+fn run(mut gfx: Gfx, inner: &Inner, scale: u32, camera: Option<&Camera>) {
     let shared = &inner.shared;
     let fifo = gfx.presents_block();
     let mut vsync = Vsync::default();
@@ -289,6 +300,9 @@ fn run(mut gfx: Gfx, inner: &Inner, scale: u32) {
             target = None;
         }
         apply_commands(&mut gfx, inner, target.is_none());
+        if let Some(room) = camera.and_then(Camera::take) {
+            gfx.set_room(&room);
+        }
         if let Some(f) = &frame {
             gfx.upload(f, scale);
             shared.presented.fetch_add(1, Ordering::Relaxed);

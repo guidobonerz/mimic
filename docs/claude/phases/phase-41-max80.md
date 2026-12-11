@@ -40,7 +40,7 @@ Who decided what: the user asked for the machine and to begin. Claude's choices,
 
 - **The user's own disks and a look by hand** in the desktop frontend (keyboard mapping, sound).
 - Serial ports: the SIO takes its registers and reports an empty transmitter; no lines, no receive, no interrupts, the COM8116 rate is only stored.
-- Printer: always ready, the bytes go nowhere (the generic printer of `devices-printer` is not connected).
+- Printer: connected since 2026-12-11 (`--option printer=on`: a write to the latch at `$7E8` prints through `devices-printer`); checked by a unit test only, not yet through LDOS or CP/M.
 - SASI hard disk port (boot device 7) and Lobo's UVC controller: nothing answers.
 - The clock chip cannot be set (the TIME SET button on the back is not built).
 - Picture: drawn whole at the end of each field, so changes inside a field do not show (the homebrew demos `demo` and `crtctrix` need them); no CRTC cursor (Lobo's systems do not use it), no interlace; the picture is the displayed area centred on a fixed canvas, not placed by the sync registers.

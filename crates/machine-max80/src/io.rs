@@ -34,9 +34,12 @@
 //! The beep is a free-running 1953 Hz tone (500 kHz / 256) switched on by
 //! a write to `$7F8` until the fourth tick after it.
 //!
+//! The printer is always ready; the bytes written to its latch collect in
+//! [`Io::paper`], which the machine hands to its printer (`--option
+//! printer=on`) or drops.
+//!
 //! Not built: the serial ports' lines (the SIO takes its registers, says
-//! its transmitter is empty and receives nothing), the printer (always
-//! ready, the bytes go nowhere), the SASI port (no drive answers), the
+//! its transmitter is empty and receives nothing), the SASI port (no drive answers), the
 //! expansion bus.
 //!
 //! Sources: the lobo_max80 emulator's and diagnostic disk's documentation
@@ -97,8 +100,11 @@ pub struct Io {
     pub dip: Option<u8>,
     /// The clock at which the picture's current field began.
     pub field_start: u64,
-    /// The printer's last byte and how many were sent.
+    /// How many bytes were sent to the printer.
     pub printed: u64,
+    /// The bytes strobed to the printer since the machine last took them
+    /// (not state: the machine empties it after every instruction).
+    pub paper: Vec<u8>,
 }
 
 impl Io {
@@ -123,6 +129,7 @@ impl Io {
             dip,
             field_start: 0,
             printed: 0,
+            paper: Vec::new(),
         }
     }
 
@@ -368,7 +375,10 @@ impl Io {
                     }
                 }
             }
-            0x7e8 => self.printed += 1,
+            0x7e8 => {
+                self.printed += 1;
+                self.paper.push(v);
+            }
             0x7ec => match reg {
                 0 => self.fdc.command(!v, now, &mut self.drives),
                 1 => self.fdc.track = !v,

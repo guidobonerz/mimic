@@ -43,8 +43,11 @@
 //!    dark gap (`1 − strength`). Half the lost light is made up by a gain
 //!    of `1 / (1 − strength/3)`.
 //! 6. **Vignette**: `1 − vignette · |c|² / 2` (1 − vignette in the corners).
-//! 7. Clamp, display gamma.
-//! 8. **Persistence** (stateful [`Crt`] only): each value is the brighter
+//! 7. **Glass** (`glass`): the room in front of the tube, mirrored in the
+//!    convex front glass, added on top ([`crate::glass`]); the CPU path
+//!    shows the built-in room.
+//! 8. Clamp, display gamma.
+//! 9. **Persistence** (stateful [`Crt`] only): each value is the brighter
 //!    of the new picture and the previous output times `persistence`, in
 //!    display (gamma-encoded) values: a still picture stays as it is,
 //!    moving bright objects leave decaying trails.
@@ -54,6 +57,7 @@
 
 use mimic_core::frame::{FieldParity, FrameRef, PixelData, VideoStandard};
 
+use crate::glass::{self, Room};
 use crate::profile::{Mask, Profile};
 
 /// RGB image, 3 bytes per pixel, row-major.
@@ -266,6 +270,16 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
     let lut = gamma_lut(profile.gamma);
     let curvature = profile.curvature.clamp(0.0, 0.25);
     let vignette = profile.vignette.clamp(0.0, 1.0);
+    let glass = profile.glass.clamp(0.0, 1.0);
+    // What the glass adds at the flat screen position (cx, cy).
+    let room = Room::builtin();
+    let mirror = |cx: f32, cy: f32| -> [f32; 3] {
+        if glass <= 0.0 {
+            return [0.0; 3];
+        }
+        let k = glass::amount(glass, cx * cx + cy * cy);
+        room.sample(glass::mirror_uv([cx, cy])).map(|v| v * k)
+    };
     let (wf, hf) = (f64::from(width), f64::from(height));
     let step = f64::from(frame.width) / wf;
     let scale_y = hf / f64::from(frame.height);
@@ -346,8 +360,14 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
             let (sy, offset) = line(f64::from(oy) + 0.5);
             let cy2 = screen(oy, hf).powi(2);
             let cells = out_row.as_chunks_mut::<3>().0.iter_mut().zip(&flat_cols);
+            let cy = screen(oy, hf);
             for (ox, (out, &(col, cx2))) in cells.enumerate() {
-                *out = stage.shade(col, sy, offset, cx2 + cy2, 1.0, mask(ox));
+                let add = if glass > 0.0 {
+                    mirror(screen(ox as u32, wf), cy)
+                } else {
+                    [0.0; 3]
+                };
+                *out = stage.shade(col, sy, offset, cx2 + cy2, 1.0, mask(ox), add);
             }
         } else {
             let cy = screen(oy, hf);
@@ -360,11 +380,13 @@ pub fn render_size(frame: &FrameRef<'_>, profile: &Profile, width: u32, height: 
                     out.fill(lut[0]);
                     continue;
                 }
+                // the glass mirrors only where the picture is
+                let add = mirror(cx, cy).map(|v| v * cover);
                 let fx = f64::from((c[0] + 1.0) * 0.5) * wf;
                 let fy = f64::from((c[1] + 1.0) * 0.5) * hf;
                 let (sy, offset) = line(fy);
                 let r2 = c[0] * c[0] + c[1] * c[1];
-                *out = stage.shade(column(fx), sy, offset, r2, cover, mask(ox));
+                *out = stage.shade(column(fx), sy, offset, r2, cover, mask(ox), add);
             }
         }
     };
@@ -450,8 +472,10 @@ struct Stage<'a> {
 impl Stage<'_> {
     /// `col` = (x0, x1, weight of x1) on field line `sy`; `offset` inside
     /// the line (0 centre, 1 gap); `r2` = |c|² of the screen position;
-    /// `cover` how much of the picture shows there (its soft edge).
+    /// `cover` how much of the picture shows there (its soft edge);
+    /// `add` the light the front glass mirrors there.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)] // one value per step of the stage
     fn shade(
         &self,
         col: (usize, usize, f32),
@@ -460,6 +484,7 @@ impl Stage<'_> {
         r2: f32,
         cover: f32,
         mask: Option<[f32; 3]>,
+        add: [f32; 3],
     ) -> [u8; 3] {
         let (x0, x1, t) = col;
         let row = sy * self.src.w;
@@ -502,6 +527,9 @@ impl Stage<'_> {
             for x in &mut v {
                 *x *= cover;
             }
+        }
+        for (x, a) in v.iter_mut().zip(add) {
+            *x += a;
         }
         v.map(|x| self.lut[round_u8(x)])
     }
@@ -819,6 +847,41 @@ mod tests {
         p.curvature = 0.0;
         let img = render(&f, &p, 2);
         assert_eq!(img.pixel(0, 0), [255; 3]);
+    }
+
+    #[test]
+    fn the_glass_mirrors_the_room_into_a_black_picture() {
+        let px = vec![0u8; 64 * 48];
+        let f = frame(&px, 64, 48);
+        let mut p = raw();
+        let plain = render_size(&f, &p, 160, 120);
+        assert_eq!(sum(&plain), 0);
+        p.glass = 0.5;
+        let img = render_size(&f, &p, 160, 120);
+        // the window up on the left shows, the wall beside it hardly
+        let room = crate::glass::Room::builtin();
+        let (mut best, mut at) = (0u8, (0, 0));
+        for y in 0..120 {
+            for x in 0..160 {
+                let v = img.pixel(x, y)[2];
+                if v > best {
+                    (best, at) = (v, (x, y));
+                }
+            }
+        }
+        assert!(best > 12, "the window's light: {best}");
+        assert!(at.0 < 80 && at.1 < 60, "up on the left: {at:?}");
+        assert!(img.pixel(100, 30)[0] < 4, "the wall");
+        // exactly the model: room at the mirrored place times the share
+        let (cx, cy) = (2.0 * 40.5 / 160.0 - 1.0, 2.0 * 30.5 / 120.0 - 1.0);
+        let want = room.sample(crate::glass::mirror_uv([cx, cy]))[1]
+            * crate::glass::amount(0.5, cx * cx + cy * cy);
+        assert_eq!(img.pixel(40, 30)[1], want.round() as u8);
+        // more glass, more room; beside a curved picture nothing is mirrored
+        p.glass = 1.0;
+        assert!(sum(&render_size(&f, &p, 160, 120)) > sum(&img));
+        p.curvature = 0.2;
+        assert_eq!(render_size(&f, &p, 160, 120).pixel(0, 0), [0, 0, 0]);
     }
 
     #[test]

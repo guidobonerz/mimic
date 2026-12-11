@@ -26,9 +26,11 @@
 //!       disks: [system.dsk, hd.hda]   # the next drive that takes each
 //!       tape: game.wav
 //!       cart: game.crt
+//!       cart_write: true            # EasyFlash: flash writes go into the file
 //!       prg: game.prg
 //!       autostart: true
-//!     display: { crt: mac, scale: 2, footer: true, panel: false, deinterlace: weave }
+//!     display: { crt: mac, scale: 2, footer: true, panel: false, deinterlace: weave,
+//!                glass: "0.3", glass_camera: 0 }   # desktop: the mirroring front glass
 //!     input: { joykeys: cursor, joyport: 2, speed: 1 }
 //!     debug: { server: true, preview: "127.0.0.1:6580", vice: false }
 //! ```
@@ -118,6 +120,10 @@ pub struct Media {
     pub prg: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub autostart: bool,
+    /// `--cart-write`: what the machine writes into the cartridge's flash
+    /// (EasyFlash) is saved into the image file.
+    #[serde(skip_serializing_if = "is_false")]
+    pub cart_write: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +140,13 @@ pub struct Display {
     pub panel: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deinterlace: Option<String>,
+    /// Desktop: how much the monitor's front glass mirrors the room, 0 to 1
+    /// (`--glass`; a string, as the command line has it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass: Option<String>,
+    /// Desktop: the camera the glass mirrors, 0 = the first (`--glass-camera`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glass_camera: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,12 +261,15 @@ impl Profile {
         set(&mut m.cart, &t.cart);
         set(&mut m.prg, &t.prg);
         m.autostart |= t.autostart;
+        m.cart_write |= t.cart_write;
         let (d, t) = (&mut self.display, &top.display);
         set(&mut d.crt, &t.crt);
         set(&mut d.scale, &t.scale);
         set(&mut d.footer, &t.footer);
         set(&mut d.panel, &t.panel);
         set(&mut d.deinterlace, &t.deinterlace);
+        set(&mut d.glass, &t.glass);
+        set(&mut d.glass_camera, &t.glass_camera);
         let (i, t) = (&mut self.input, &top.input);
         set(&mut i.joykeys, &t.joykeys);
         set(&mut i.joyport, &t.joyport);
@@ -336,6 +352,7 @@ impl Profile {
                 "--cart" => p.media.cart = Some(value(flag)?),
                 "--prg" => p.media.prg = Some(value(flag)?),
                 "--autostart" => p.media.autostart = true,
+                "--cart-write" => p.media.cart_write = true,
                 "--crt" => p.display.crt = Some(value(flag)?),
                 "--scale" => {
                     let v = value(flag)?;
@@ -344,6 +361,14 @@ impl Profile {
                 "--footer" => p.display.footer = Some(true),
                 "--no-panel" => p.display.panel = Some(false),
                 "--deinterlace" => p.display.deinterlace = Some(value(flag)?),
+                "--glass" => p.display.glass = Some(value(flag)?),
+                "--glass-camera" => {
+                    let v = value(flag)?;
+                    p.display.glass_camera = Some(
+                        v.parse()
+                            .map_err(|_| format!("--glass-camera {v}: a camera number"))?,
+                    );
+                }
                 "--joykeys" => p.input.joykeys = Some(value(flag)?),
                 "--joyport" => {
                     let v = value(flag)?;
@@ -422,6 +447,9 @@ impl Profile {
         if self.media.autostart {
             push("--autostart", None);
         }
+        if self.media.cart_write {
+            push("--cart-write", None);
+        }
         if let Some(c) = &self.display.crt {
             push("--crt", Some(c));
         }
@@ -438,6 +466,12 @@ impl Profile {
             }
             if let Some(m) = &d.deinterlace {
                 push("--deinterlace", Some(m));
+            }
+            if let Some(g) = &d.glass {
+                push("--glass", Some(g));
+            }
+            if let Some(c) = d.glass_camera {
+                push("--glass-camera", Some(&c.to_string()));
             }
             let i = &self.input;
             if let Some(k) = &i.joykeys {
@@ -871,6 +905,23 @@ profiles:
         );
         assert!(ProfileFile::parse("profile:\n").is_err());
         assert!(ProfileFile::parse("").unwrap().profiles.is_empty());
+    }
+
+    #[test]
+    fn the_glass_flags_are_desktop_display_settings() {
+        let args: Vec<String> = ["--machine", "c64", "--glass", "0.4", "--glass-camera", "1"]
+            .map(String::from)
+            .to_vec();
+        let (p, rest) = Profile::from_args(&args).unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(p.display.glass.as_deref(), Some("0.4"));
+        assert_eq!(p.display.glass_camera, Some(1));
+        let a = p.to_args(Frontend::Desktop);
+        assert!(a.windows(2).any(|w| w == ["--glass", "0.4"]));
+        assert!(a.windows(2).any(|w| w == ["--glass-camera", "1"]));
+        assert!(!p
+            .to_args(Frontend::Headless)
+            .contains(&"--glass".to_string()));
     }
 
     #[test]

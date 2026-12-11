@@ -38,6 +38,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Video (`--videoformat
      "`500` (Standard), `1000`, `2000`, `500plus`, `1200`", "`pal` (Standard), `ntsc`"],
     ["`zx81`", "Sinclair ZX81 / Timex Sinclair 1000", "`zx81` (Standard, PAL), `ts1000` (NTSC)", "–"],
     ["`spectrum`", "Sinclair ZX Spectrum", "`48k` (Standard), `128k`, `plus2`", "–"],
+    ["`ql`", "Sinclair QL", "`ql`", "–"],
     ["`coleco`", "ColecoVision", "–", "`ntsc` (Standard), `pal`"],
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (Standard nach der Region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
@@ -157,6 +158,8 @@ table(["Ordner", "Maschine", "ROMs (Beispielnamen und Größen)"], [
     ["`zx81/`", "ZX81", "`zx81.rom` (8 KB)"],
     ["`spectrum/`", "ZX Spectrum", "`Spec48.rom` (16 KB), `spec128.rom`, `specp2.rom` (je 32 KB); "
      "optional `mf128.rom` (Multiface 128), `specif1.rom` (Interface 1)"],
+    ["`ql/`", "Sinclair QL", "QDOS `ql_js.rom` oder `ql_jm.rom`, oder Minerva "
+     "(`minerva*.bin`/`.rom`, z. B. `Minerva_1.98a1.bin`); je 48 KB, eines genügt"],
     ["`coleco/`", "ColecoVision", "`coleco.rom` (8 KB BIOS)"],
     ["`kc85/`", "Robotron KC85", "CAOS und BASIC je Modell unter KCemus Namen: `hc900.852`; "
      "`caos__e0.853`, `basic_c0.853`; `caos__e0.854`, `caos__c0.854`, `basic_c0.854`; "
@@ -662,7 +665,38 @@ Cursortasten = CAPS SHIFT + 5–8, Escape = BREAK, `.` und `,` wie auf den
 Tasten. Der rote Knopf des Multiface 128 ist MULTIFACE im Panel; die
 Microdrives des Interface 1 nehmen MDR-Kassetten (`--disk`,
 `FORMAT "m";1;"name"`, `SAVE *"m";1;"file"`, `CAT 1`, `LOAD *"m";1;"file"`).
-Der RS-232-Anschluss hat noch kein Gerät auf der Rechnerseite.""")
+Mit `--option printer=on` hängt ein Drucker am RS-232-Anschluss des 128K
+und des +2 (`LPRINT`, `LLIST`), beim 48K an dem des Interface 1
+(`OPEN #3;"t"`, dann `LPRINT`); empfangen wird dort nichts.""")
+
+h2("Sinclair QL")
+p("""Der Sinclair QL von 1984: 68008 mit 7,5 MHz, 128 KB RAM (640 KB mit der
+512-KB-Erweiterung), 512 × 256 Bildpunkte in vier oder 256 × 256 in acht
+Farben, zwei Microdrives, Ton über BEEP und zwei Joystick-Anschlüsse. ROMs im
+Unterordner `ql` des ROM-Ordners: QDOS `ql_js.rom` oder `ql_jm.rom`, oder das
+freie Minerva (`minerva*.bin`); eines genügt. Nach dem Speichertest fragt der
+QL nach dem Bildschirm: F1 (Monitor, 512 Bildpunkte) oder F2 (Fernseher);
+danach steht SuperBASIC bereit.""")
+table(["Option", "Werte"], [
+    ["`rom`", "`js`, `jm` oder `minerva` (Standard: das erste vorhandene)"],
+    ["`ram`", "`128k` (Standard) oder `640k` (mit der 512-KB-Erweiterung)"],
+    ["`printer`", "`on`: ein Drucker an SER1 (`OPEN #3,ser1`, dann `PRINT #3,…`); "
+     "`printermodel=fx80|p6|imagewriter`"],
+    ["`roms`", "`stub`: ein eigenes Testprogramm statt QDOS"],
+], [0.22, 0.78])
+p("""Microdrive-Kassetten sind `.mdv`-Abbilder (255 Sektoren zu 686 Byte) und
+kommen mit `--disk` in MDV1 und MDV2; eine Datei aus Nullbytes ist eine leere
+Kassette, die `FORMAT mdv1_name` formatiert. `DIR mdv1_`, `LOAD mdv1_name`,
+`SAVE mdv1_name` und `LRUN mdv1_boot` arbeiten wie am echten Gerät; liegt
+beim Druck auf F1 oder F2 eine Kassette mit einer Datei `boot` in MDV1,
+startet der QL sie selbst. Tasten wie auf einem britischen QL: die Taste
+links neben der 1 ist die £-Taste, F1 bis F5, Strg = CTRL, Alt = ALT.
+Kombinationen wie CTRL + ← drückt man wie auf dem QL nacheinander (erst
+CTRL halten, dann die Taste). Die Joystick-Anschlüsse `ctl1` (wirkt wie die
+Cursortasten und die Leertaste) und `ctl2` (wie F1 bis F5) lassen sich wie
+bei den anderen Maschinen auf Tasten oder Gamepads legen. Das Konsolenpanel
+hat RESET und POWER. Noch nicht gebaut: SER2 und der Empfang über die seriellen
+Anschlüsse, das Netzwerk und der ROM-Modulschacht.""")
 
 h2("Sega SG-1000 und SC-3000")
 p("""Die Spielkonsolen SG-1000 und SG-1000 II und die Computer SC-3000 und
@@ -1141,6 +1175,16 @@ Vignette und das Nachleuchten des Phosphors fest (eine Spur hinter bewegten
 Objekten, wie auf dem grünen PET- und GT65-Monitor). Dasselbe Bild kommt aus
 der Grafikkarte im Desktop-Programm und aus dem Prozessor bei
 Schnappschüssen, der Vorschau und der Web-Fassung.""")
+p("""**Spiegelndes Glas.** Mit `glass` (0 bis 1) spiegelt sich im Röhrenglas
+das Zimmer vor dem Monitor, am deutlichsten in dunklen Bildteilen und zum
+Rand hin: ein eingebautes Zimmer mit Fenster und Lampe. Keine Voreinstellung
+hat Glas; `--glass 0.3` im Desktop-Programm, `glass = 0.3` in einem eigenen
+Profil oder der Regler **Glass** der Web-Seite schalten es ein. Als
+Spezialeffekt spiegelt das Glas eine **Live-Kamera**: `--glass-camera 0`
+(die erste Kamera des Rechners) im Desktop-Programm, das Häkchen **Camera**
+auf der Web-Seite. Die Kamerabilder gehen nur in die Anzeige; sie werden
+weder gespeichert noch gesendet, und die Maschine sieht sie nicht.
+Schnappschüsse und die Vorschau zeigen immer das eingebaute Zimmer.""")
 p("""Eigene Profile sind TOML-Dateien, die von einer Voreinstellung ausgehen
 und einzelne Werte ändern (`base = "1084s"` …), geladen mit `--crt
 meinprofil.toml`. Das Desktop-Programm liest eine solche Datei neu, wenn sie
@@ -1372,6 +1416,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Videoformate (`--vide
      "`1200` (AGA)", "`pal` (Standard), `ntsc`"],
     ["`zx81`", "Sinclair ZX81 / TS1000", "`zx81` (Standard), `ts1000`", "–"],
     ["`spectrum`", "Sinclair ZX Spectrum", "`48k` (Standard), `128k`, `plus2`", "–"],
+    ["`ql`", "Sinclair QL", "`ql`", "–"],
     ["`coleco`", "ColecoVision", "–", "`ntsc` (Standard), `pal`"],
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (Standard nach der Region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
@@ -1489,6 +1534,12 @@ table(["Option", "Bedeutung"], [
      "`tv`, `pal-tv`, `ntsc-tv`, `pet-white`, `pet-green`, `ctm644`, `gt65`, `mac`, "
      "`logophor`, `logophor-scope`, `vectrex` oder eine `.toml`-Datei, die bei Änderung neu gelesen wird. Standard: der eigene "
      "Monitor der Maschine."],
+    ["`--glass STÄRKE`", "Das Röhrenglas spiegelt das Zimmer, 0 (aus) bis 1; geht dem "
+     "`glass` des Monitorprofils vor."],
+    ["`--glass-camera N`", "Das Glas spiegelt, was Kamera N sieht (0 = die erste), statt des "
+     "eingebauten Zimmers; ohne `--glass` und ohne `glass` im Profil mit Stärke 0.3. "
+     "Unkomprimierte Kameraformate (YUYV, NV12, RGB); lässt sich die Kamera nicht öffnen, "
+     "bleibt das eingebaute Zimmer."],
     ["`--deinterlace MODUS`", "Zeilensprungbilder (Amiga LACE): `weave` (Standard, beide "
      "Halbbilder verschränkt) oder `bob` (die Zeilen des aktuellen Halbbilds verdoppelt); "
      "Strg+I schaltet im Betrieb um."],
@@ -1634,9 +1685,12 @@ table(["Schlüssel", "Maschinen", "Werte"], [
     ["`joy1`, `joy2`", "CPC", "`joystick`, `amx` (Maus an joy1), `none`; `joy2` hängt "
      "einen zweiten Stick in Reihe"],
     ["`expansion`", "CPC", "`lightpen`"],
-    ["`printer`", "C64, C128, VIC-20, C16/Plus/4, PET, CPC, Amiga, Atari 8-Bit, Mac",
+    ["`printer`", "C64, C128, VIC-20, C16/Plus/4, PET, MEGA65, CPC, Amiga, Atari 8-Bit, Mac, "
+     "TRS-80, MAX-80, MSX, BBC Micro, Archimedes, Apple II, ZX Spectrum, QL",
      "`on`, oder die Gerätenummer `4`/`5` am seriellen Commodore-Bus; "
-     "`printermodel=fx80|p6|imagewriter`"],
+     "`printermodel=fx80|p6|imagewriter`. Apple II: Druckerkarte in Slot 1 "
+     "(`PR#1`); Spectrum: RS-232 des 128/+2, beim 48K die des Interface 1 "
+     "(`if1=on`), `printerbaud=9600`; QL: SER1"],
 ], [0.14, 0.26, 0.6])
 h2("Commodore 8-Bit")
 table(["Schlüssel", "Maschine", "Werte"], [
@@ -1693,6 +1747,7 @@ table(["Schlüssel", "Werte"], [
 h2("Weitere Maschinen")
 table(["Schlüssel", "Maschine", "Werte"], [
     ["`crtc`", "CPC", "`0`, `1`, `2`: der CRTC-Typ"],
+    ["`rom`, `ram`", "QL", "`js|jm|minerva`; `128k|640k`"],
     ["`dos`", "CPC", "`amsdos`, `parados`, `none`"],
     ["`ram`, `lc`, `aux`", "Apple II", "`4k` … `48k`; Language Card `on|off` (II/II+); "
      "Zusatzspeicher `64k|1k|none` (IIe)"],
@@ -1830,6 +1885,8 @@ table(["Schlüssel", "Bedeutung", "Entsprechung auf der Kommandozeile"], [
     ["`display.footer`, `display.panel`", "Statusfußzeile sichtbar; Konsolenpanel offen.",
      "`--footer`, `--no-panel`"],
     ["`display.deinterlace`", "`weave` oder `bob`.", "`--deinterlace`"],
+    ["`display.glass`", "Spiegelndes Röhrenglas, `\"0\"` bis `\"1\"` (Desktop).", "`--glass`"],
+    ["`display.glass_camera`", "Nummer der Kamera, die sich im Glas spiegelt (Desktop).", "`--glass-camera`"],
     ["`input.joykeys`", "`cursor`, `numpad` oder `off`.", "`--joykeys`"],
     ["`input.joyport`", "Anschluss, den Tastatur-Joystick und Gamepad spielen.", "`--joyport`"],
     ["`input.speed`", "Vielfaches der Echtzeit, 1 bis 10; -2 bis -4: so viel langsamer; 0: warp.", "`--speed`"],
@@ -1890,7 +1947,9 @@ table(["Bereich", "Was er tut"], [
      "stellt eine wieder her; **Profiles…** liest eine `profiles.yaml` und listet ihre "
      "Profile."],
     ["Kopf", "**Pause**, **Reset** (Umschalt+Klick: Aus- und Einschalten), das Kästchen "
-     "**Sound**, die Wahl **Monitor** (rohe Pixel, der Monitor der Maschine, lite) und "
+     "**Sound**, die Wahl **Monitor** (rohe Pixel, der Monitor der Maschine, lite), der "
+     "Regler **Glass** (spiegelndes Röhrenglas, mit einem Monitor) mit dem Häkchen **Camera** "
+     "(die Kamera spiegelt sich im Glas; der Browser fragt nach der Erlaubnis) und "
      "**Scale** (1–4)."],
     ["Konsolenpanel", "Unter dem Bild: die Knöpfe und Schalter der Maschine, wie im Desktop."],
     ["Statuszeile", "Was läuft und mit wie vielen Bildern je Sekunde, oder der letzte Fehler."],
@@ -1919,6 +1978,7 @@ table(["Parameter", "Bedeutung"], [
     ["`options=KEY=VALUE,...`", "Maschinenoptionen, durch Kommas getrennt."],
     ["`crt=raw|default|lite`", "Der Monitor: scharfe Pixel, das eigene Monitorprofil der "
      "Maschine oder die Voreinstellung lite."],
+    ["`glass=0…1`", "Das spiegelnde Röhrenglas (der Regler **Glass**), z. B. `glass=0.3`."],
     ["`start=1`", "Ohne Knopfdruck starten (die ROMs müssen schon im Speicher des Browsers "
      "liegen, oder `options=roms=stub`)."],
 ], [0.3, 0.7])

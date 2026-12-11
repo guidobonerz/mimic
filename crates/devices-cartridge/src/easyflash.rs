@@ -148,6 +148,10 @@ impl ExpansionCart for EasyFlash {
         Some(crt)
     }
 
+    fn written_changes(&self) -> u64 {
+        self.roml.changes + self.romh.changes
+    }
+
     fn save(&self, w: &mut StateWriter) {
         // The flash contents are media; RAM, registers and chip states are
         // state.
@@ -247,5 +251,6 @@ mod tests {
         ef.write_roml(0x8010, 0x5a);
         assert_eq!(ef.peek_roml(0x8010), Some(0x5a));
         assert!(ef.written_image().is_some());
+        assert_eq!(ef.written_changes(), 1);
     }
 }

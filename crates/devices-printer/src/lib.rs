@@ -13,10 +13,17 @@
 //!   Commodore printer; the secondary addresses are this project's choice
 //!   ([`Translation`]), they are not those of one real printer.
 //! - Amstrad CPC and Amiga: a Centronics port, wired by the machine, which
-//!   calls [`Printer::feed`] on each strobe.
+//!   calls [`Printer::feed`] on each strobe. TRS-80 and Lobo MAX-80 likewise
+//!   (a write to their printer latch is the strobe).
+//! - [`SerialPrinter`]: a printer on a serial line the computer moves bit
+//!   by bit (ZX Spectrum 128 and Interface 1).
+//! - [`Centronics`]: a Centronics port whose data lines and /STROBE the
+//!   machine drives separately (MSX, BBC Micro, Archimedes, Apple II).
 //! - Atari 8-bit: the SIO printer; [`atari_line`] turns its records into
 //!   text.
 //! - Macintosh: the serial printer port with an ImageWriter.
+//! - Sinclair QL: SER1, whose bytes the ZX8302 hands over whole; the
+//!   printer is set up to return the carriage on a line feed.
 //!
 //! No file is touched without [`Printer::attach`]; the bytes are then lost
 //! but the machine prints all the same (the web frontend).
@@ -120,8 +127,16 @@ impl Printer {
         let mut fresh = Printer::new();
         if fresh.load(&mut c).is_ok() {
             fresh.files = self.files.take();
+            fresh.epson.lf_returns = self.epson.lf_returns;
             *self = fresh;
         }
+    }
+
+    /// Set the printer up for a computer that ends its lines with a line
+    /// feed alone (the Sinclair QL): LF also returns the carriage.
+    pub fn lf_returns(mut self) -> Self {
+        self.epson.lf_returns = true;
+        self
     }
 
     /// Lend the printer the machine's file services.
@@ -237,6 +252,235 @@ impl Printer {
         self.idle = r.u32()?;
         self.dirty = r.bool()?;
         Ok(())
+    }
+}
+
+/// A printer on a Centronics port whose lines the machine drives one by
+/// one: the eight data lines and /STROBE. The byte on the data lines is
+/// printed when /STROBE falls; the printer is never busy for longer than
+/// that, so BUSY reads low and /ACK may follow the strobe at once.
+#[derive(Default)]
+pub struct Centronics {
+    pub printer: Printer,
+    data: u8,
+    /// /STROBE is low.
+    strobe: bool,
+}
+
+const CENTRONICS: [u8; 4] = *b"CENT";
+
+impl Centronics {
+    /// The printer the machine's options ask for; see
+    /// [`Printer::from_config`].
+    pub fn from_config(config: &MachineConfig, default: Model) -> Option<Self> {
+        Printer::from_config(config, default).map(|printer| Self {
+            printer,
+            ..Self::default()
+        })
+    }
+
+    /// The computer puts `v` on the data lines.
+    pub fn set_data(&mut self, v: u8) {
+        self.data = v;
+    }
+
+    pub fn data(&self) -> u8 {
+        self.data
+    }
+
+    /// The computer drives /STROBE (`low`: asserted). `true` when this
+    /// printed the byte on the data lines: the printer's /ACK.
+    pub fn strobe(&mut self, low: bool) -> bool {
+        let falls = low && !self.strobe;
+        self.strobe = low;
+        if falls {
+            self.printer.feed(self.data);
+        }
+        falls
+    }
+
+    /// Data and a whole strobe pulse in one.
+    pub fn print(&mut self, v: u8) {
+        self.data = v;
+        self.printer.feed(v);
+    }
+
+    pub fn frame(&mut self) {
+        self.printer.frame();
+    }
+
+    pub fn attach(&mut self, host: &HostServices) {
+        self.printer.attach(host);
+    }
+
+    pub fn save_chunk(&self, w: &mut StateWriter) {
+        w.chunk(CENTRONICS, 1, |w| {
+            self.printer.save(w);
+            w.u8(self.data);
+            w.bool(self.strobe);
+        });
+    }
+
+    /// Restore from the machine's savestate `s`; see
+    /// [`Printer::load_chunk`].
+    pub fn load_chunk(&mut self, s: &[u8]) {
+        let Ok((_, mut c)) = StateReader::new(s).chunk(CENTRONICS, 1) else {
+            return;
+        };
+        let mut fresh = Self::default();
+        let loaded = (|| {
+            fresh.printer.load(&mut c)?;
+            fresh.data = c.u8()?;
+            fresh.strobe = c.bool()?;
+            Ok::<(), StateError>(())
+        })();
+        if loaded.is_ok() {
+            fresh.printer.files = self.printer.files.take();
+            *self = fresh;
+        }
+    }
+}
+
+/// A printer on a serial line that the computer moves bit by bit (the
+/// Spectrum 128's and the Interface 1's RS-232): an asynchronous receiver
+/// for eight data bits without parity. It finds the start bit by the
+/// line's fall to space and reads the bits in the middle of their time,
+/// so the computer's rate may be a few percent off the printer's.
+pub struct SerialPrinter {
+    pub printer: Printer,
+    /// The machine's clocks a second and the bits a second.
+    clock_hz: u32,
+    baud: u32,
+    /// The line is at mark (its rest level).
+    mark: bool,
+    /// Clock of the start bit's edge while a character comes in.
+    start: Option<u64>,
+    /// Bits read of it (the start bit counts) and the data bits so far.
+    bits: u8,
+    byte: u8,
+}
+
+const SERIAL: [u8; 4] = *b"SERP";
+
+impl SerialPrinter {
+    /// The printer the machine's options ask for (see
+    /// [`Printer::from_config`]) on a line of `clock_hz` clocks a second;
+    /// the option `printerbaud` (default `baud`) is its rate.
+    pub fn from_config(
+        config: &MachineConfig,
+        default: Model,
+        clock_hz: u32,
+        baud: u32,
+    ) -> Result<Option<Self>, String> {
+        let baud = match config.options.get("printerbaud") {
+            None => baud,
+            Some(v) => v
+                .parse()
+                .ok()
+                .filter(|b| (50..=19_200).contains(b))
+                .ok_or_else(|| format!("printerbaud option '{v}' (50 to 19200)"))?,
+        };
+        Ok(Printer::from_config(config, default).map(|printer| Self {
+            printer,
+            ..Self::new(clock_hz, baud)
+        }))
+    }
+
+    pub fn new(clock_hz: u32, baud: u32) -> Self {
+        Self {
+            printer: Printer::new(),
+            clock_hz,
+            baud: baud.max(1),
+            mark: true,
+            start: None,
+            bits: 0,
+            byte: 0,
+        }
+    }
+
+    /// The clock in the middle of bit `n` of a character begun at `start`.
+    fn middle(&self, start: u64, n: u8) -> u64 {
+        start + (2 * u64::from(n) + 1) * u64::from(self.clock_hz) / (2 * u64::from(self.baud))
+    }
+
+    /// Read the bits whose middle has passed at `now`.
+    pub fn run(&mut self, now: u64) {
+        while let Some(start) = self.start {
+            if self.middle(start, self.bits) > now {
+                return;
+            }
+            match self.bits {
+                // A start bit that did not last: noise.
+                0 if self.mark => self.start = None,
+                0 => {}
+                1..=8 => self.byte |= u8::from(self.mark) << (self.bits - 1),
+                // The stop bit; a missing one (a break) prints nothing.
+                _ => {
+                    if self.mark {
+                        self.printer.feed(self.byte);
+                    }
+                    self.start = None;
+                }
+            }
+            self.bits += 1;
+            if self.start.is_none() {
+                self.bits = 0;
+                self.byte = 0;
+            }
+        }
+    }
+
+    /// The computer sets the line (`mark`: its rest level) at `now`.
+    pub fn line(&mut self, mark: bool, now: u64) {
+        self.run(now);
+        if self.start.is_none() && self.mark && !mark {
+            self.start = Some(now);
+        }
+        self.mark = mark;
+    }
+
+    /// A frame ended at `now`.
+    pub fn frame(&mut self, now: u64) {
+        self.run(now);
+        self.printer.frame();
+    }
+
+    pub fn attach(&mut self, host: &HostServices) {
+        self.printer.attach(host);
+    }
+
+    pub fn save_chunk(&self, w: &mut StateWriter) {
+        w.chunk(SERIAL, 1, |w| {
+            self.printer.save(w);
+            w.bool(self.mark);
+            w.bool(self.start.is_some());
+            w.u64(self.start.unwrap_or(0));
+            w.u8(self.bits);
+            w.u8(self.byte);
+        });
+    }
+
+    /// Restore from the machine's savestate `s`; see
+    /// [`Printer::load_chunk`].
+    pub fn load_chunk(&mut self, s: &[u8]) {
+        let Ok((_, mut c)) = StateReader::new(s).chunk(SERIAL, 1) else {
+            return;
+        };
+        let mut fresh = Self::new(self.clock_hz, self.baud);
+        let loaded = (|| {
+            fresh.printer.load(&mut c)?;
+            fresh.mark = c.bool()?;
+            let receiving = c.bool()?;
+            let start = c.u64()?;
+            fresh.start = receiving.then_some(start);
+            fresh.bits = c.u8()?.min(9);
+            fresh.byte = c.u8()?;
+            Ok::<(), StateError>(())
+        })();
+        if loaded.is_ok() {
+            fresh.printer.files = self.printer.files.take();
+            *self = fresh;
+        }
     }
 }
 

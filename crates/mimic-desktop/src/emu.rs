@@ -221,6 +221,9 @@ pub struct Shared {
     /// `--warp-load`: at 1x the machine runs as fast as it can while a
     /// disk drive works (LED or motor), muted, like VICE's autostart warp.
     pub warp_load: AtomicBool,
+    /// `--cart-write`: what the machine writes into a cartridge's flash is
+    /// saved into the image file (`media_backends::image::CartAutosave`).
+    pub cart_write: AtomicBool,
     /// Published by the emulation thread: running at warp now.
     pub warping: AtomicBool,
     /// Set by the footer's snapshot button: save the shown screen as PNG
@@ -322,6 +325,7 @@ impl Shared {
             paused: AtomicBool::new(false),
             speed: AtomicU8::new(crate::footer::NORMAL_SPEED as u8),
             warp_load: AtomicBool::new(true),
+            cart_write: AtomicBool::new(false),
             warping: AtomicBool::new(false),
             snapshot: AtomicBool::new(false),
             snapshot_name: Mutex::new(String::from("mimic")),
@@ -1021,6 +1025,7 @@ pub fn spawn(
         let mut tracker = Tracker::default();
         let (mut min_fill, mut max_fill, mut frames) = (usize::MAX, 0, 0u32);
         shared.can_type.store(session.can_type(), Ordering::Relaxed);
+        let mut cart_save = media_backends::image::CartAutosave::default();
         while !shared.quit.load(Ordering::Relaxed) {
             // The frame's length as the picture's timing gives it now: a
             // machine may change it (the Logophor's Panorama switches to
@@ -1029,7 +1034,7 @@ pub fn spawn(
             // the sound card and the buffer filled up, 2026-11-08).
             let frame_time = session.frame_duration();
             if !drain_input(&input, &mut mapper, &mut tracker, &mut session) {
-                return;
+                break;
             }
 
             let commands = shared
@@ -1436,7 +1441,7 @@ pub fn spawn(
             // Input that came during the wait goes into this frame, not the
             // next (a frame less from mouse to picture).
             if !drain_input(&input, &mut mapper, &mut tracker, &mut session) {
-                return;
+                break;
             }
 
             let slice_start = Instant::now();
@@ -1447,6 +1452,9 @@ pub fn spawn(
             mapper.set_frame(session.machine().now().0.saturating_sub(before.0));
             frames_run += 1;
             shared.emulated.store(frames_run, Ordering::Relaxed);
+            if shared.cart_write.load(Ordering::Relaxed) {
+                cart_saved(&shared, cart_save.frame(session.machine_mut()));
+            }
             warp_hold = if disk_working(session.machine_mut()) {
                 WARP_HOLD
             } else {
@@ -1534,7 +1542,24 @@ pub fn spawn(
                 }
             }
         }
+        // The window closes: what the cartridge's flash still holds unsaved.
+        if shared.cart_write.load(Ordering::Relaxed) {
+            if let Some(Err(e)) = cart_save.finish(session.machine_mut()) {
+                eprintln!("cartridge: flash not saved: {e}");
+            }
+        }
     })
+}
+
+/// `--cart-write`: tells on the status line that the cartridge's flash
+/// went into its file, or why it did not.
+fn cart_saved(shared: &Shared, done: Option<Result<String, mimic_core::media::MediaError>>) {
+    let msg = match done {
+        None => return,
+        Some(Ok(slot)) => format!("{slot}: flash saved to its file"),
+        Some(Err(e)) => format!("cartridge: flash not saved: {e}"),
+    };
+    *shared.status.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg);
 }
 
 /// Frames the warp lasts after a disk drive was last seen working (the

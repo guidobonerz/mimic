@@ -1,7 +1,9 @@
 //! A cartridge port as a media slot: insert a CRT (or raw ROM) image, eject
 //! it; a change is a power cycle for the machine ([`CartSlot::take_changed`]).
 //! What the machine wrote into flash goes back to the media on flush and
-//! eject (same size: the chips of the image keep their layout).
+//! eject (same size: the chips of the image keep their layout); flush also
+//! commits the backend, so the image file itself has it then. Until then
+//! the slot is [`dirty`](MediaSlot::dirty).
 
 use media::crt::Crt;
 use mimic_core::media::{Media, MediaError, MediaKind, MediaSlot};
@@ -14,6 +16,11 @@ pub struct CartSlot<T> {
     changed: bool,
     parse: fn(&[u8]) -> Result<T, MediaError>,
     image: fn(&T) -> Option<Vec<u8>>,
+    /// A number that changes with what `image` returns (see
+    /// [`CartSlot::with_changes`]).
+    changes: fn(&T) -> u64,
+    /// `changes` of the cartridge when its image was last saved.
+    saved: u64,
 }
 
 impl<T> CartSlot<T> {
@@ -29,7 +36,17 @@ impl<T> CartSlot<T> {
             changed: false,
             parse,
             image,
+            changes: |_| 0,
+            saved: 0,
         }
+    }
+
+    /// For cartridges the machine can write to: `changes` returns a number
+    /// that is another one after every write (0 for an untouched
+    /// cartridge), by which the slot knows that it is dirty.
+    pub fn with_changes(mut self, changes: fn(&T) -> u64) -> Self {
+        self.changes = changes;
+        self
     }
 
     pub fn cart(&self) -> Option<&T> {
@@ -75,6 +92,7 @@ impl<T: Send> MediaSlot for CartSlot<T> {
         media.backend.read(0, &mut bytes)?;
         let cart = (self.parse)(&bytes)?;
         let _ = self.write_back();
+        self.saved = (self.changes)(&cart);
         self.cart = Some(cart);
         self.media = Some(media);
         self.changed = true;
@@ -91,7 +109,23 @@ impl<T: Send> MediaSlot for CartSlot<T> {
     fn write_protect(&mut self, _on: bool) {}
 
     fn flush(&mut self) -> Result<(), MediaError> {
-        self.write_back()
+        let now = self.cart.as_ref().map(self.changes);
+        self.write_back()?;
+        if let Some(media) = &mut self.media {
+            media.backend.commit()?;
+        }
+        if let Some(now) = now {
+            self.saved = now;
+        }
+        Ok(())
+    }
+
+    fn dirty(&self) -> bool {
+        self.media.is_some()
+            && self
+                .cart
+                .as_ref()
+                .is_some_and(|c| (self.changes)(c) != self.saved)
     }
 }
 
@@ -198,4 +232,87 @@ pub fn expansion_slot() -> ExpansionSlot {
         |bytes| expansion::from_crt(&Crt::parse(bytes)?),
         |cart| cart.written_image().map(|crt| crt.to_bytes()),
     )
+    .with_changes(|cart| cart.written_changes())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use mimic_core::media::MediaBackend;
+
+    use super::*;
+
+    /// What was written (as an overlay holds it) and what was committed.
+    #[derive(Default)]
+    struct Store {
+        written: Vec<u8>,
+        file: Vec<u8>,
+    }
+
+    struct Overlay(Arc<Mutex<Store>>);
+
+    impl MediaBackend for Overlay {
+        fn len(&self) -> u64 {
+            self.0.lock().unwrap().written.len() as u64
+        }
+        fn read(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), MediaError> {
+            let s = self.0.lock().unwrap();
+            buf.copy_from_slice(&s.written[offset as usize..offset as usize + buf.len()]);
+            Ok(())
+        }
+        fn write(&mut self, offset: u64, data: &[u8]) -> Result<(), MediaError> {
+            let mut s = self.0.lock().unwrap();
+            s.written[offset as usize..offset as usize + data.len()].copy_from_slice(data);
+            Ok(())
+        }
+        fn commit(&mut self) -> Result<(), MediaError> {
+            let mut s = self.0.lock().unwrap();
+            s.file = s.written.clone();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn flash_writes_make_the_slot_dirty_and_flush_puts_them_into_the_file() {
+        let image = crate::easyflash::blank_image(&[]).to_bytes();
+        let store = Arc::new(Mutex::new(Store {
+            written: image.clone(),
+            file: image,
+        }));
+        let mut slot = expansion_slot();
+        slot.insert(Media {
+            name: "test.crt".into(),
+            kind: MediaKind::Cartridge,
+            backend: Box::new(Overlay(store.clone())),
+        })
+        .unwrap();
+        assert!(!slot.dirty());
+        slot.flush().unwrap();
+
+        let cart = slot.cart_mut().unwrap();
+        for (v, a) in [(0xaa, 0x8555), (0x55, 0x82aa), (0xa0, 0x8555)] {
+            cart.write_roml(a, v);
+        }
+        cart.write_io(0xde00, 8);
+        cart.write_roml(0x8010, 0x5a);
+        assert!(slot.dirty());
+        let byte = |bytes: &[u8]| Crt::parse(bytes).unwrap().chip(8, 0x8000).unwrap().data[0x10];
+        assert_eq!(byte(&store.lock().unwrap().file), 0xff, "not saved yet");
+
+        slot.flush().unwrap();
+        assert!(!slot.dirty());
+        assert_eq!(byte(&store.lock().unwrap().file), 0x5a, "in the file");
+
+        // The next write makes it dirty again; ejecting writes it back
+        // but leaves the file to whoever holds the medium.
+        let cart = slot.cart_mut().unwrap();
+        for (v, a) in [(0xaa, 0x8555), (0x55, 0x82aa), (0xa0, 0x8555)] {
+            cart.write_roml(a, v);
+        }
+        cart.write_roml(0x8011, 0x33);
+        assert!(slot.dirty());
+        slot.eject().unwrap();
+        assert!(!slot.dirty());
+    }
 }

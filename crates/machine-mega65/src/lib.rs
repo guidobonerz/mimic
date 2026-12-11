@@ -50,6 +50,7 @@ pub mod vic;
 
 use board::Board;
 use cpu_45gs02::{Cpu45gs02, Speed, ADDR_MASK, UNMAPPED};
+use devices_printer::CbmPrinter;
 use mimic_core::frame::{
     FieldParity, FrameRef, OutputType, PixelData, Rgb8, SignalInfo, VideoStandard,
 };
@@ -185,6 +186,8 @@ pub struct Mega65 {
     ports: [Option<Box<dyn PortDevice>>; 2],
     /// Drive 8 on the serial bus (`--option drive8`).
     drive: Option<drives_cbm::SerialDrive>,
+    /// `printer` option: a printer on the serial bus (device 4 or 5).
+    printer: Option<CbmPrinter>,
     /// The hypervisor services' state ([`hyper`]).
     pub hyper: hyper::Hyper,
     /// Bytes written to the hypervisor's serial monitor (tests, tools).
@@ -237,7 +240,7 @@ impl Mega65 {
         for (k, v) in &config.options {
             match k.as_str() {
                 "roms" if v == "stub" => {}
-                "port1" | "port2" | "drive8" => {}
+                "port1" | "port2" | "drive8" | "printer" | "printermodel" => {}
                 "board" => {
                     model_id = v
                         .strip_prefix('r')
@@ -268,6 +271,7 @@ impl Mega65 {
             model_id,
             ports: [port1, port2],
             drive,
+            printer: CbmPrinter::from_config(config),
             hyper: hyper::Hyper::default(),
             serial_out: Vec::new(),
             input: InputQueue::default(),
@@ -530,6 +534,9 @@ impl Mega65 {
                 }
             }
             if field {
+                if let Some(p) = &mut self.printer {
+                    p.printer.frame();
+                }
                 return Some(StopReason::FrameDone);
             }
             if result.is_some() {
@@ -555,11 +562,18 @@ impl Mega65 {
     /// One 1 MHz cycle of the serial bus: the drive runs its cycles and
     /// leaves the bus levels the CIA reads.
     fn serial_bus(&mut self) {
-        let host = self.board.iec_out();
+        let mut host = self.board.iec_out();
+        if let Some(p) = &self.printer {
+            host.data |= p.iec_data();
+        }
         self.board.iec = match &mut self.drive {
             Some(d) => d.run(host, None).0,
             None => host,
         };
+        if let Some(p) = &mut self.printer {
+            let bus = self.board.iec;
+            p.iec_tick(bus.atn, bus.clk, bus.data);
+        }
     }
 
     /// Take the control ports' lines as they are now (once a raster line;
@@ -639,6 +653,9 @@ impl Machine for Mega65 {
     /// Hard: power on (RAM cleared, the ROM loaded again). Soft: the reset
     /// button, the CPU and the I/O registers.
     fn reset(&mut self, kind: ResetKind) {
+        if let Some(p) = &mut self.printer {
+            p.reset();
+        }
         if let Some(d) = &mut self.drive {
             // The serial bus' RESET line (a power cycle on power-on).
             d.reset(kind == ResetKind::Hard);
@@ -1038,8 +1055,17 @@ impl Machine for Mega65 {
         }
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.printer.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(STATE_TAG, STATE_VERSION, |w| {
             w.u64(self.clocks);
             w.u32(self.line_clock);
@@ -1116,6 +1142,9 @@ impl Machine for Mega65 {
         self.cpu = cpu;
         self.field_done_pending = false;
         self.render_field();
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

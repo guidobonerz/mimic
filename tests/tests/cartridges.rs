@@ -202,9 +202,9 @@ fn super_games_16k_banks() {
     assert_eq!(ram(m.as_mut(), 0xc000), 0x11);
 }
 
-#[test]
-#[ignore = "needs C64 ROMs in EMU_ROM_DIR"]
-fn easyflash_boots_programs_flash_and_writes_back() {
+/// An EasyFlash image whose boot code programs `$5A` into `$8010` of bank
+/// 1 and copies that byte and `$8020` (`$77` in the image) to `$0800`/`$0801`.
+fn easyflash_programming_itself() -> Crt {
     let mut code = vec![];
     for (v, addr) in [
         (0x00u8, 0xde00u16),
@@ -234,6 +234,13 @@ fn easyflash_boots_programs_flash_and_writes_back() {
             c.data[0x20] = 0x77;
         }
     }
+    crt
+}
+
+#[test]
+#[ignore = "needs C64 ROMs in EMU_ROM_DIR"]
+fn easyflash_boots_programs_flash_and_writes_back() {
+    let crt = easyflash_programming_itself();
     let image = Arc::new(Mutex::new(crt.to_bytes()));
     let mut m = run_with("c64", &image, 10);
     assert_eq!(ram(m.as_mut(), 0x0800), 0x5a, "programmed");
@@ -243,6 +250,50 @@ fn easyflash_boots_programs_flash_and_writes_back() {
     let back = Crt::parse(&image.lock().unwrap()).unwrap();
     assert_eq!(back.chip(1, 0x8000).unwrap().data[0x10], 0x5a);
     assert_eq!(back.chip(1, 0x8000).unwrap().data[0x11], 0xff);
+}
+
+/// `--cart-write`: the image file behind its overlay has the flash write
+/// only once the autosave has run; without it the file stays as it was.
+#[test]
+#[ignore = "needs C64 ROMs in EMU_ROM_DIR"]
+fn easyflash_autosave_puts_flash_writes_into_the_file() {
+    let path = std::env::temp_dir().join(format!("mimic-ef-autosave-{}.crt", std::process::id()));
+    std::fs::write(&path, easyflash_programming_itself().to_bytes()).unwrap();
+    let in_file = |path: &std::path::Path| {
+        Crt::parse(&std::fs::read(path).unwrap())
+            .unwrap()
+            .chip(1, 0x8000)
+            .unwrap()
+            .data[0x10]
+    };
+    let mut m = machine("c64");
+    let s = slot(m.as_ref());
+    m.media_slot(s)
+        .unwrap()
+        .insert(media_backends::image::open_cart(&path).unwrap())
+        .unwrap();
+    let mut save = media_backends::image::CartAutosave::default();
+    let mut dbg = DebugHooks::new();
+    let mut saved = 0;
+    for _ in 0..10 {
+        m.run_frame(&mut dbg);
+    }
+    assert_eq!(ram(m.as_mut(), 0x0800), 0x5a, "programmed");
+    assert!(m.media_slot(s).unwrap().dirty());
+    assert_eq!(in_file(&path), 0xff, "the file is untouched so far");
+    for _ in 0..40 {
+        m.run_frame(&mut dbg);
+        if let Some(done) = save.frame(m.as_mut()) {
+            done.expect("saved");
+            saved += 1;
+        }
+    }
+    assert_eq!(saved, 1, "once, after the quiet frames");
+    assert!(!m.media_slot(s).unwrap().dirty());
+    assert_eq!(in_file(&path), 0x5a, "in the file");
+    assert!(save.finish(m.as_mut()).is_none(), "nothing left to save");
+    drop(m);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

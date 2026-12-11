@@ -563,12 +563,10 @@ impl Heavy {
             if n > HEAVY_NC {
                 return Err(err("DMS HEAVY code table"));
             }
-            for i in 0..n {
-                self.c_len[i] = bits.get(5) as u8;
+            for len in &mut self.c_len[..n] {
+                *len = bits.get(5) as u8;
             }
-            for i in n..HEAVY_NC {
-                self.c_len[i] = 0;
-            }
+            self.c_len[n..].fill(0);
             let (table, left, right) =
                 make_table(HEAVY_NC, &self.c_len, 12).ok_or_else(|| err("DMS HEAVY code table"))?;
             self.c_table = table;
@@ -588,12 +586,10 @@ impl Heavy {
             if n > self.np {
                 return Err(err("DMS HEAVY position table"));
             }
-            for i in 0..n {
-                self.pt_len[i] = bits.get(4) as u8;
+            for len in &mut self.pt_len[..n] {
+                *len = bits.get(4) as u8;
             }
-            for i in n..self.np {
-                self.pt_len[i] = 0;
-            }
+            self.pt_len[n..self.np].fill(0);
             let (table, left, right) = make_table(self.np, &self.pt_len[..self.np], 8)
                 .ok_or_else(|| err("DMS HEAVY position table"))?;
             self.pt_table = table;

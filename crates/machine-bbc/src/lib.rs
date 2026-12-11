@@ -70,6 +70,7 @@ use chips_amstrad::crtc::{Crtc, CrtcOut, CrtcType};
 use chips_cbm::via::Via;
 use chips_ti::Sn76489;
 use cpu_6502::{Config as CpuConfig, Cpu6502, Variant};
+use devices_printer::Printer;
 use disc::Disc;
 use keyboard::Keyboard;
 use mimic_core::audio::Decimator;
@@ -338,6 +339,10 @@ struct Board {
     saa_line: bool,
     sysvia: Via,
     uservia: Via,
+    /// A printer hangs on the printer port (configuration, not state).
+    printer_on: bool,
+    /// Bytes strobed to the printer since the last field.
+    printed: Vec<u8>,
     /// The addressable latch IC32.
     latch: u8,
     acia: Acia,
@@ -495,6 +500,28 @@ impl Board {
         self.video.put(&px[..n]);
     }
 
+    /// A write to the user VIA, whose port A is the printer port: the
+    /// data on PA0–7, /STROBE on CA2, the printer's /ACK on CA1 (*Advanced
+    /// User Guide*, the printer connector). The MOS runs CA2 in the VIA's
+    /// pulse mode, where each write to ORA strobes; a program may also
+    /// move CA2 by hand. The printer takes the byte at once and answers
+    /// with /ACK.
+    fn uservia_write(&mut self, reg: u8, v: u8) {
+        let low_before = !self.uservia.ca2_out();
+        self.uservia.write(reg, v);
+        if !self.printer_on {
+            return;
+        }
+        let pulse = matches!(self.uservia.peek(0x0c, 0xff, 0xff) & 0x0e, 0x08 | 0x0a);
+        let by_hand = !low_before && !self.uservia.ca2_out();
+        if (reg == 1 && pulse) || by_hand {
+            let pins = self.uservia.port_a_out();
+            self.printed.push(pins);
+            self.uservia.set_ca1(false, pins);
+            self.uservia.set_ca1(true, pins);
+        }
+    }
+
     /// One 2 MHz cycle of everything but the CPU.
     fn tick(&mut self) {
         if self.ula.fast_clock() || self.cycles & 1 == 0 {
@@ -631,7 +658,7 @@ impl Board {
                     self.rtc_bus();
                 }
             }
-            0xfe60..=0xfe7f => self.uservia.write((addr & 15) as u8, v),
+            0xfe60..=0xfe7f => self.uservia_write((addr & 15) as u8, v),
             _ => {}
         }
     }
@@ -762,6 +789,8 @@ pub struct Bbc {
     sched: Scheduler,
     input: InputQueue,
     field_done_pending: bool,
+    /// `printer` option: the paper end of the printer port.
+    printer: Option<Printer>,
     cassette: Cassette,
     /// The 8271 and its drives (with the DFS ROM).
     disc: Option<Disc>,
@@ -861,6 +890,7 @@ impl Bbc {
         } else {
             None
         };
+        let printer = Printer::from_config(config, devices_printer::Model::Fx80);
         let keyboard = Keyboard {
             keypad: model.master(),
             ..Keyboard::default()
@@ -896,6 +926,8 @@ impl Bbc {
                 saa_line: false,
                 sysvia: Via::new(),
                 uservia: Via::new(),
+                printer_on: printer.is_some(),
+                printed: Vec::new(),
                 latch: 0,
                 acia: Acia::new(),
                 serproc: 0,
@@ -912,6 +944,7 @@ impl Bbc {
             input: InputQueue::new(),
             basic: basic_dialects::bbc::BbcBasic::new(CPU_SPACE),
             field_done_pending: false,
+            printer,
             cassette: Cassette::new(),
             disc,
         })
@@ -992,6 +1025,12 @@ impl Bbc {
             }
         }
         let field = std::mem::take(&mut self.board.field_done);
+        if field {
+            if let Some(p) = &mut self.printer {
+                self.board.printed.drain(..).for_each(|b| p.feed(b));
+                p.frame();
+            }
+        }
         if let Some(dbg) = dbg {
             if let Some(kind) = entered {
                 if dbg.interrupt_armed(kind) {
@@ -1386,8 +1425,17 @@ impl Machine for Bbc {
         }
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         let b = &self.board;
         w.chunk(*b"BBCB", 4, |w| {
             w.bool(self.field_done_pending);
@@ -1535,6 +1583,9 @@ impl Machine for Bbc {
         self.sched = sched;
         self.input = input;
         self.field_done_pending = field_done_pending;
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

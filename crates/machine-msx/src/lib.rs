@@ -43,6 +43,9 @@
 //! | $AB     | PPI control                                                  |
 //!
 //! Other ports read $FF (the printer at $90 so reports "not ready").
+//! Option `printer`: "on" puts the generic printer of `devices-printer`
+//! on the printer port ($90 bit 0 /STROBE out, bit 1 BUSY in, $91 the
+//! data; `printermodel` picks its kind).
 //!
 //! **PSG ports.** Register 14 (port A, input): bits 0–3 up, down, left,
 //! right and bits 4–5 triggers A and B of the joystick port that register
@@ -106,8 +109,8 @@
 //!   power cycle as the battery would, but not beyond the session.
 //!
 //! Option `vdp`: "tms9918" (the MSX1's default) or "v9938" (the MSX2's;
-//! on an MSX1 as some machines had it). The MSX2 has no light pen, no
-//! printer and no Kanji ROM here.
+//! on an MSX1 as some machines had it). The MSX2 has no light pen and no
+//! Kanji ROM here.
 //!
 //! Options:
 //! - `port1`, `port2`: "joystick" (default) or "none".
@@ -150,7 +153,7 @@
 //! `disk` is not "off". The machine then starts Disk BASIC, or boots the
 //! disk in drive A.
 //!
-//! Not built yet: other disk interfaces, the printer port, key ghosting,
+//! Not built yet: other disk interfaces, key ghosting,
 //! MSX2+ and turbo R.
 //!
 //! Sources: MSX Technical Data Book (ASCII/Sony, 1984: slots, I/O map,
@@ -177,6 +180,7 @@ use chips_ti::Tms9918;
 use cpu_z80::{Access, TimedBus, IO_BASE, Z80};
 use devices_cartridge::msx::{Mapper, MsxCart};
 use devices_input::joystick::pin;
+use devices_printer::Centronics;
 use disk::DiskInterface;
 use drives_other::msx_tape::MsxTape;
 use mimic_core::audio::Decimator;
@@ -295,6 +299,8 @@ struct Board {
     expanded: bool,
     /// Slot 3's secondary slot register.
     sub: u8,
+    /// A printer hangs on the printer port (configuration, not state).
+    printer_on: bool,
     /// The MSX2's memory mapper: the 16 KB segment of each page (ports
     /// $FC-$FF); the RAM is then a whole number of segments.
     mapper: Option<[u8; 4]>,
@@ -488,6 +494,8 @@ impl Board {
     /// high); $FF elsewhere.
     fn io_peek(&self, port: u8) -> u8 {
         match (port, &self.rtc, &self.mapper) {
+            // Bit 1 is BUSY: low with a printer, which is always ready.
+            (0x90, _, _) if self.printer_on => 0xfd,
             (0xb5, Some(rtc), _) => rtc.read(),
             (0xfc..=0xff, _, Some(segments)) => {
                 let mask = (self.ram.len() >> 14) - 1;
@@ -501,6 +509,16 @@ impl Board {
     fn key_row(&self) -> u8 {
         let row = usize::from(self.ppi.c_pins() & 0x0f);
         self.keys.get(row).map_or(0xff, |k| !k)
+    }
+}
+
+/// The printer port: $90 bit 0 is /STROBE, $91 the data lines (MSX Red
+/// Book, "Printer port").
+fn printer_write(printer: &mut Centronics, port: u8, v: u8) {
+    if port == 0x91 {
+        printer.set_data(v);
+    } else {
+        printer.strobe(v & 1 == 0);
     }
 }
 
@@ -548,6 +566,7 @@ struct MsxBus<'a> {
     ports: &'a mut [Option<Box<dyn PortDevice>>; 2],
     tape: &'a mut MsxTape,
     disk: Option<&'a mut DiskInterface>,
+    printer: Option<&'a mut Centronics>,
     /// T-state the instruction started on.
     start: u64,
     dbg: Option<&'a mut DebugHooks>,
@@ -573,6 +592,11 @@ impl MsxBus<'_> {
 
     fn io_write(&mut self, port: u8, v: u8) {
         match port {
+            0x90 | 0x91 => {
+                if let Some(p) = self.printer.as_deref_mut() {
+                    printer_write(p, port, v);
+                }
+            }
             0x98..=0x9b => self.b.vdp.write(port & 3, v),
             0xa0 => self.b.psg.bus_write(3, v),
             0xa1 => {
@@ -698,6 +722,8 @@ impl Bus for PeekBus<'_> {
 }
 
 pub struct Msx {
+    /// `printer` option: the printer on the printer port.
+    printer: Option<Centronics>,
     model: Model,
     generation: Generation,
     cpu: Z80,
@@ -836,9 +862,12 @@ impl Msx {
             Model::Ntsc => VideoStandard::Ntsc,
             Model::Pal => VideoStandard::Pal,
         };
+        let printer = Centronics::from_config(config, devices_printer::Model::Fx80);
+        let printer_on = printer.is_some();
         let mut m = Self {
             model,
             generation,
+            printer,
             cpu: Z80::new(),
             board: Board {
                 bios,
@@ -848,6 +877,7 @@ impl Msx {
                 disk_rom: disk_rom.clone(),
                 sub_rom,
                 sub: 0,
+                printer_on,
                 mapper: msx2.then_some(MAPPER_RESET),
                 rtc: msx2.then(Rp5c01::new),
                 rtc_next: u64::from(CPU_HZ),
@@ -939,6 +969,7 @@ impl Msx {
                 ports: &mut self.ports,
                 tape: &mut self.tape,
                 disk: self.disk.as_mut(),
+                printer: self.printer.as_mut(),
                 start,
                 dbg: dbg.as_deref_mut(),
                 beam,
@@ -957,6 +988,9 @@ impl Msx {
         }
         if field {
             let b = &mut self.board;
+            if let Some(p) = &mut self.printer {
+                p.frame();
+            }
             if let Some(rtc) = &mut b.rtc {
                 while end >= b.rtc_next {
                     rtc.second();
@@ -1473,9 +1507,18 @@ impl Machine for Msx {
             .map(|c| c as &mut dyn MediaSlot)
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
         let b = &self.board;
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(*b"MSX1", 1, |w| {
             w.u8(self.model as u8);
             w.bool(self.field_done_pending);
@@ -1609,6 +1652,9 @@ impl Machine for Msx {
         self.sched = sched;
         self.input = input;
         self.field_done_pending = field_done_pending;
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

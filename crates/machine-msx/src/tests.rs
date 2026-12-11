@@ -959,3 +959,25 @@ fn msx2_savestates_are_deterministic_and_do_not_mix() {
         assert!(b.load_state(&state[..cut]).is_err());
     }
 }
+
+#[test]
+fn the_printer_port_prints() {
+    let mut m = stub_with(None, &[("printer", "on")]);
+    assert_eq!(m.board.io_peek(0x90) & 2, 0, "ready");
+    assert_eq!(
+        stub_with(None, &[]).board.io_peek(0x90) & 2,
+        2,
+        "no printer: busy"
+    );
+    let p = m.printer.as_mut().unwrap();
+    printer_write(p, 0x90, 0xff);
+    printer_write(p, 0x91, b'A');
+    printer_write(p, 0x90, 0xfe);
+    printer_write(p, 0x90, 0xff);
+    let page = |m: &Msx| m.printer.as_ref().unwrap().printer.epson().page().is_some();
+    assert!(page(&m));
+    frames(&mut m, 1);
+    let s = m.save_state();
+    m.load_state(&s).unwrap();
+    assert!(page(&m));
+}

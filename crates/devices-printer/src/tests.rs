@@ -307,3 +307,89 @@ fn atari_records_end_at_their_eol() {
     atari_line(&[b'H', 0xc9, 0x9b, b'X'], |c| out.push(c));
     assert_eq!(out, b"HI\r\n");
 }
+
+#[test]
+fn centronics_prints_on_the_falling_strobe() {
+    let mut c = Centronics::default();
+    c.set_data(b'A');
+    assert!(!c.strobe(false));
+    assert!(c.printer.epson().page().is_none());
+    assert!(c.strobe(true), "the byte is taken: /ACK");
+    assert!(!c.strobe(true), "held low: nothing more");
+    assert!(c.printer.epson().page().is_some());
+    let mut w = StateWriter::new();
+    c.save_chunk(&mut w);
+    let s = w.into_bytes();
+    let mut d = Centronics::default();
+    d.load_chunk(&s);
+    assert_eq!(d.data(), b'A');
+    assert!(d.printer.epson().page().is_some());
+    assert!(!d.strobe(true), "the strobe is still low after loading");
+}
+
+/// `bytes` as line levels at `clocks` a bit, from clock 1000.
+fn send(p: &mut SerialPrinter, bytes: &[u8], clocks: u64) -> u64 {
+    let mut t = 1000;
+    for &b in bytes {
+        let frame = 1u16 << 9 | u16::from(b) << 1;
+        for n in 0..10 {
+            p.line(frame >> n & 1 != 0, t);
+            t += clocks;
+        }
+        t += 3 * clocks;
+    }
+    t
+}
+
+#[test]
+fn a_serial_printer_reads_the_bits_in_their_middle() {
+    // 3.5469 MHz at 9600 baud: 369.5 clocks a bit; the sender 4 % off
+    // either way still prints.
+    for clocks in [355, 369, 384] {
+        let mut p = SerialPrinter::new(3_546_900, 9600);
+        let end = send(&mut p, b"\x1bK\x02\x00\xff\x81", clocks);
+        p.run(end);
+        let mut direct = Printer::new();
+        b"\x1bK\x02\x00\xff\x81"
+            .iter()
+            .for_each(|&b| direct.feed(b));
+        assert!(direct.epson().page().is_some());
+        assert_eq!(p.printer.epson().page(), direct.epson().page(), "{clocks}");
+    }
+    // Half a character, a savestate, the rest.
+    let mut p = SerialPrinter::new(1000, 10);
+    for (n, mark) in [false, true, false, false].into_iter().enumerate() {
+        p.line(mark, 100 * n as u64);
+    }
+    let mut w = StateWriter::new();
+    p.save_chunk(&mut w);
+    let mut q = SerialPrinter::new(1000, 10);
+    q.load_chunk(&w.into_bytes());
+    for (n, mark) in [false, false, true, false, true].into_iter().enumerate() {
+        q.line(mark, 100 * (n as u64 + 4));
+    }
+    q.run(1100);
+    assert!(q.printer.epson().page().is_some(), "an A ($41) came out");
+    // A break (no stop bit) prints nothing.
+    let mut p = SerialPrinter::new(1000, 10);
+    p.line(false, 0);
+    p.run(5000);
+    assert!(p.printer.epson().page().is_none());
+}
+
+#[test]
+fn a_line_feed_returns_the_carriage_when_set_up_so() {
+    let mut p = Printer::new().lf_returns();
+    b"AB\nC".iter().for_each(|&b| p.feed(b));
+    let mut q = Printer::new();
+    b"AB\r\nC".iter().for_each(|&b| q.feed(b));
+    assert_eq!(p.epson().page(), q.epson().page());
+    let mut plain = Printer::new();
+    b"AB\nC".iter().for_each(|&b| plain.feed(b));
+    assert_ne!(plain.epson().page(), q.epson().page());
+    // The set-up survives a savestate.
+    let mut w = StateWriter::new();
+    p.save_chunk(&mut w);
+    p.load_chunk(&w.into_bytes());
+    assert!(p.epson().lf_returns);
+}

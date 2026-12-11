@@ -72,3 +72,7 @@ Who decided what: the user asked to begin. Claude's choices, not asked: the IPC 
 - The IPC answers at once (a real one notices a command only once per pass of its main loop) and drives none of its interrupt lines (CTRL-ALT-7's level 5, command 12's level 2); status bit 2 (a modifier changed) is not reported; serial input is always empty; its random numbers are not the real IPC's.
 - Host keys for QL combinations (Backspace as CTRL + ←, Home/End): a combination from one host key reaches the IPC in the same scan as its modifier, and the IPC ignores such a key, as the real one does; nothing is mapped until a way that keeps input exact is chosen.
 - The F2 (TV) windows and NTSC QLs are not tried; the picture is the 512 × 256 area without the border.
+
+Printer (2026-12-11): `--option printer=on` puts the generic printer on SER1 (the bytes the ZX8302 sends; the printer returns its carriage on a line feed, as QDOS ends lines with LF alone); `OPEN #3,ser1` and `PRINT #3` print under Minerva (test `printers`). SER2, serial input and the handshake lines stay open (M4).
+
+User documentation (2026-12-11, the user: "der ql ist noch nicht in der doku und hat auch noch keinen screenshot"): a "Sinclair QL" section, the machine, ROM and option tables in the user guide (`tools/guide_de.py`, `guide_en.py`; PDFs rebuilt), the README gallery picture `docs/screenshots/ql.png` (a four-line SuperBASIC program listed and run; `ql_boot::gallery_picture` writes the 512 × 256 picture to `target/ql-gallery.png`, scaled here to 640 × 480).

@@ -281,3 +281,35 @@ fn the_break_key_resets_the_cpu_and_leaves_the_matrix_alone() {
     assert_eq!(m.board.keyboard.cols, [0; 16], "BREAK is not SHIFT");
     assert_eq!(m.board.ram[0x1234], 0x5a, "BREAK keeps the RAM");
 }
+
+#[test]
+fn the_printer_port_prints_and_acknowledges() {
+    let mut config = MachineConfig::default();
+    config.options.insert("roms".into(), "stub".into());
+    config.options.insert("printer".into(), "on".into());
+    let mut m = Bbc::new(&config).unwrap();
+    frames(&mut m, 1);
+    let b = &mut m.board;
+    b.uservia_write(3, 0xff); // DDRA: all out
+    b.uservia_write(0x0c, 0x0a); // PCR: CA2 pulses on a write to ORA
+    b.uservia.read(1, 0xff, 0xff);
+    b.uservia_write(1, b'A');
+    assert_eq!(b.printed, [b'A']);
+    assert_ne!(b.uservia.peek(0x0d, 0xff, 0xff) & 0x02, 0, "/ACK on CA1");
+    // By hand: CA2 low, then high.
+    b.uservia_write(15, b'B');
+    b.uservia_write(0x0c, 0x0c);
+    b.uservia_write(0x0c, 0x0e);
+    assert_eq!(b.printed, [b'A', b'B']);
+    frames(&mut m, 1);
+    assert!(m.board.printed.is_empty());
+    assert!(m.printer.as_ref().unwrap().epson().page().is_some());
+    let s = m.save_state();
+    m.load_state(&s).unwrap();
+    assert!(m.printer.as_ref().unwrap().epson().page().is_some());
+    // Without a printer nothing answers.
+    let mut m = stub();
+    m.board.uservia_write(0x0c, 0x0a);
+    m.board.uservia_write(1, b'A');
+    assert!(m.board.printed.is_empty());
+}

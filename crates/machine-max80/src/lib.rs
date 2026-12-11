@@ -59,6 +59,7 @@ pub mod stub;
 pub mod video;
 
 use cpu_z80::{Access, TimedBus, IO_BASE, Z80};
+use devices_printer::Printer;
 use io::{Io, CPU_HZ, DOT_HZ, DRIVES};
 use mimic_core::frame::{
     FieldParity, FrameRef, OutputType, PixelData, Rgb8, SignalInfo, VideoStandard,
@@ -326,6 +327,8 @@ pub struct Max80 {
     field_done_pending: bool,
     /// Sound samples made so far.
     samples: u64,
+    /// `printer` option: the paper end of the parallel printer port.
+    printer: Option<Printer>,
 }
 
 fn new_cpu() -> Z80 {
@@ -408,6 +411,7 @@ impl Max80 {
             ],
             field_done_pending: false,
             samples: 0,
+            printer: Printer::from_config(config, devices_printer::Model::Fx80),
         })
     }
 
@@ -451,6 +455,12 @@ impl Max80 {
         let now = self.sched.now().0;
         self.board.io.tick(now);
         self.cpu.set_int(self.board.io.int());
+        if !self.board.io.paper.is_empty() {
+            let paper = std::mem::take(&mut self.board.io.paper);
+            if let Some(p) = &mut self.printer {
+                paper.into_iter().for_each(|b| p.feed(b));
+            }
+        }
         let entered = self.cpu.take_interrupt();
         let field = now >= self.next_field;
         if field {
@@ -463,6 +473,9 @@ impl Max80 {
                 &mut self.pixels,
             );
             self.fields += 1;
+            if let Some(p) = &mut self.printer {
+                p.frame();
+            }
             io.field_start = self.next_field;
             self.field_clocks = io
                 .geometry()
@@ -820,8 +833,17 @@ impl Machine for Max80 {
             .map(|d| d as &mut dyn MediaSlot)
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
         w.chunk(*b"MX80", 1, |w| {
             w.bool(self.board.bank_b);
             w.raw(&self.board.keys);
@@ -897,6 +919,9 @@ impl Machine for Max80 {
         self.board.vram = vram;
         self.board.font = font;
         self.board.io.restore(io);
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

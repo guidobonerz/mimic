@@ -13,7 +13,9 @@
 //! **I/O** at $3200000 up: A21 selects IOC, A18–A16 the bank, A20–A19 the
 //! speed. Bank 0 is IOC itself; bank 1 the 1772 (A3–A2 the register); bank
 //! 5: $3350018 latch B (bit 3 /1772 reset), $3350040 latch A (bits 3–0 /drive
-//! select, 4 /side 1, 5 /motor), $3350048 latch C. Serial, Econet and
+//! select, 4 /side 1, 5 /motor), $3350048 latch C. The printer port
+//! (option `printer`): $3350010 its data latch, latch B bit 4 its /STROBE,
+//! the printer's /ACK is IOC's IRQ A bit 2. Serial, Econet and
 //! podules are not fitted. IOC's C0 is SDA and C1 SCL of the clock's bus, C2
 //! the disc's /READY, bit 7 of its control register shows vertical flyback.
 //! A word written to the I/O bus travels on D31–D16, a byte on all lanes;
@@ -41,6 +43,7 @@ use chips_acorn::vidc::{sound_level, stereo_gain};
 use chips_acorn::wd1772::{Floppy, Wd1772};
 use chips_acorn::{Ioc, Memc, Pcf8583, Target, Vidc};
 use cpu_arm::{Arm2, ArmBus};
+use devices_printer::Printer;
 use keyboard::Keyboard;
 use mimic_core::audio::Decimator;
 use mimic_core::frame::{FieldParity, FrameRef, OutputType, PixelData, SignalInfo, VideoStandard};
@@ -88,6 +91,12 @@ struct Board {
     latch_a: u8,
     latch_b: u8,
     latch_c: u8,
+    /// The printer port's data latch ($3350010).
+    printer_data: u8,
+    /// A printer hangs on the printer port (configuration, not state).
+    printer_on: bool,
+    /// Bytes strobed to the printer since the last frame.
+    printed: Vec<u8>,
     /// 8 MHz clocks since power-on.
     t: u64,
     /// `t` when the chips last caught up.
@@ -186,9 +195,17 @@ impl Board {
             }
             1 => self.fdc.write(addr >> 2 & 3, v, disks),
             5 => match addr & 0x7c {
+                0x10 => self.printer_data = v,
                 0x18 => {
                     if self.latch_b & 8 != 0 && v & 8 == 0 {
                         self.fdc.reset();
+                    }
+                    // Bit 4 is the printer's /STROBE: the byte in the data
+                    // latch prints as it falls, and the printer answers
+                    // with /ACK (IOC's IRQ A bit 2).
+                    if self.printer_on && self.latch_b & 0x10 != 0 && v & 0x10 == 0 {
+                        self.printed.push(self.printer_data);
+                        self.ioc.printer_ack();
                     }
                     self.latch_b = v;
                 }
@@ -554,6 +571,8 @@ pub struct Archimedes {
     /// Scratch for [`Machine::media_slot`]: a slot borrows two fields.
     slot: Option<usize>,
     input: InputQueue,
+    /// `printer` option: the paper end of the printer port.
+    printer: Option<Printer>,
 }
 
 /// The newest OS at hand, or the one asked for.
@@ -611,6 +630,7 @@ impl Archimedes {
             Decimator::new(1_000_000, mimic_core::SAMPLE_RATE)
                 .ok_or_else(|| ConfigError::Invalid("audio rate".into()))
         };
+        let printer = Printer::from_config(config, devices_printer::Model::Fx80);
         let mut m = Self {
             cpu: Arm2::new(),
             board: Board {
@@ -625,6 +645,9 @@ impl Archimedes {
                 latch_a: 0xff,
                 latch_b: 0xff,
                 latch_c: 0,
+                printer_data: 0,
+                printer_on: printer.is_some(),
+                printed: Vec::new(),
                 t: 0,
                 synced: 0,
                 line: 0,
@@ -643,6 +666,7 @@ impl Archimedes {
             disks: vec![None; DRIVES],
             drives: Default::default(),
             slot: None,
+            printer,
             input: InputQueue::new(),
             basic: basic_dialects::bbcarm::BbcBasicV::new(CPU_SPACE),
         };
@@ -762,6 +786,10 @@ impl Machine for Archimedes {
                 return stop;
             }
             if std::mem::take(&mut self.board.frame_done) {
+                if let Some(p) = &mut self.printer {
+                    self.board.printed.drain(..).for_each(|b| p.feed(b));
+                    p.frame();
+                }
                 return StopReason::FrameDone;
             }
         }
@@ -940,9 +968,19 @@ impl Machine for Archimedes {
         })
     }
 
+    fn attach_host(&mut self, host: mimic_core::host::HostServices) {
+        if let Some(p) = &mut self.printer {
+            p.attach(&host);
+        }
+    }
+
     fn save_state(&self) -> Vec<u8> {
         let mut w = StateWriter::new();
         let b = &self.board;
+        if let Some(p) = &self.printer {
+            p.save_chunk(&mut w);
+        }
+        w.chunk(*b"ARPR", 1, |w| w.u8(b.printer_data));
         w.chunk(*b"ARCH", 1, |w| {
             w.bytes(&b.ram);
             w.u8(b.latch_a);
@@ -1017,9 +1055,16 @@ impl Machine for Archimedes {
         b.fdc.load(&mut r)?;
         b.keyboard.load(&mut r)?;
         input.load(&mut r)?;
+        // The printer port's latch: absent in states from before it.
+        if let Ok((_, mut c)) = StateReader::new(s).chunk(*b"ARPR", 1) {
+            b.printer_data = c.u8()?;
+        }
         self.cpu = cpu;
         self.input = input;
         self.board = b;
+        if let Some(p) = &mut self.printer {
+            p.load_chunk(s);
+        }
         Ok(())
     }
 }

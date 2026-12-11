@@ -222,3 +222,19 @@ fn the_debugger_sees_memory_without_touching_it() {
     assert_eq!(m.peek_cpu(0x5000), 0x42);
     assert_eq!(m.disassemble(0x4044).mnemonic, "HALT");
 }
+
+#[test]
+fn the_printer_port_prints() {
+    let mut m = machine(&[("printer", "on")]);
+    frames(&mut m, 2);
+    let now = m.sched.now().0;
+    assert_eq!(m.board.io.peek(0x7e8, now) & 0xf0, 0x30, "ready");
+    m.board.write(0x07e8, b'A', now);
+    frames(&mut m, 1);
+    assert!(m.board.io.paper.is_empty());
+    assert!(m.printer.as_ref().unwrap().epson().page().is_some());
+    let s = m.save_state();
+    m.load_state(&s).unwrap();
+    assert!(m.printer.as_ref().unwrap().epson().page().is_some());
+    assert!(machine(&[]).printer.is_none());
+}

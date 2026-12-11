@@ -85,6 +85,7 @@ Power-on screens and desktops from the emulator itself (`mimic-headless --snapsh
 </tr>
 <tr>
 <td align="center" valign="top" width="33%"><img src="docs/screenshots/videoplay.png" alt="Saba Videoplay: the demo TRSI Channel T"><br><b>Saba Videoplay</b><br>The demo <i>TRSI Channel T</i></td>
+<td align="center" valign="top" width="33%"><img src="docs/screenshots/ql.png" alt="Sinclair QL: a SuperBASIC program"><br><b>Sinclair QL</b><br>SuperBASIC</td>
 </tr>
 </table>
 
@@ -170,7 +171,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | VIA | VICE `VIC20/via_sr` dumps, `drive/viavarious` | green | 🟢 | – |
 | Joysticks, paddles, mice, keypads, light pens | unit tests at pin level | green | 🟡 | interactive VICE tests checked by hand only |
 | Cartridges (C64 CRT, freezers, VIC-20, Plus/4, C128 function ROM, Atari, Coleco, NES mappers 0–4, SNES with DSP-1–4) | `cartridges` tests, VICE selftests | green | 🟡 | more NES mappers, SNES coprocessors beyond the DSPs |
-| Printers (FX-80, P6+, ImageWriter) | real ROMs on several machines | print | 🟡 | Amiga printer.device, more machines |
+| Printers (FX-80, P6+, ImageWriter) | real ROMs on several machines (`printers`, 7 tests, and the Commodore, CPC, Atari, Mac checks) | print | 🟡 | Amiga printer.device, MAX-80/Archimedes/MEGA65 through their systems, TI-99/4A, KC85 |
 | Debug server, VICE monitor adapter, preview | `mimic-debug`/`mimic-preview` tests | green | 🟢 | – |
 | Desktop, headless | smoke tests | green | 🟢 | – |
 | Web (WASM) | headless Chrome check | runs | 🟡 | no file host for printers |

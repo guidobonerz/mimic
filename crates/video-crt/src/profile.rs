@@ -10,6 +10,7 @@
 //! curvature = 0.05
 //! persistence = 0.4     # desktop and stateful renderers only
 //! phosphor_ms = 6.0     # vector displays: the phosphor's decay time
+//! glass = 0.3           # the front glass mirrors the room
 //! ```
 
 use serde::Deserialize;
@@ -118,6 +119,10 @@ pub struct Profile {
     /// one's afterglow from the moment it was drawn. 0 = the machine's
     /// own picture.
     pub phosphor_ms: f32,
+    /// The front glass as a mirror 0.0 (none) – 1.0: how much of the room
+    /// in front of the tube shows in the picture ([`crate::glass`]): the
+    /// built-in room, or a frontend's live camera.
+    pub glass: f32,
 }
 
 impl Default for Profile {
@@ -142,6 +147,7 @@ impl Default for Profile {
             vignette: 0.0,
             persistence: 0.0,
             phosphor_ms: 0.0,
+            glass: 0.0,
         }
     }
 }
@@ -430,6 +436,7 @@ struct Serialized<'a> {
     vignette: f32,
     persistence: f32,
     phosphor_ms: f32,
+    glass: f32,
 }
 
 impl<'a> From<&'a Profile> for Serialized<'a> {
@@ -459,6 +466,7 @@ impl<'a> From<&'a Profile> for Serialized<'a> {
             vignette: p.vignette,
             persistence: p.persistence,
             phosphor_ms: p.phosphor_ms,
+            glass: p.glass,
         }
     }
 }
@@ -530,6 +538,10 @@ bloom = 0.5
         )
         .unwrap();
         assert_eq!((p.mask, p.bloom, p.persistence), (Mask::None, 0.0, 0.0));
+        assert_eq!(p.glass, 0.0);
+        let p = Profile::from_toml("base = \"1702\"\nglass = 0.3\n").unwrap();
+        assert_eq!((p.glass, p.mask), (0.3, Mask::Slot));
+        assert_eq!(Profile::from_toml(&p.to_toml()).unwrap(), p);
         assert!(Profile::from_toml("mask = \"triad\"").is_err());
         // Every preset survives the TOML round trip through `base`.
         for name in Profile::PRESETS {
@@ -544,8 +556,8 @@ bloom = 0.5
             let p = Profile::preset(name).unwrap();
             assert_eq!(p.mask, Mask::None, "{name}");
             assert_eq!(
-                (p.bloom, p.curvature, p.vignette, p.persistence),
-                (0.0, 0.0, 0.0, 0.0),
+                (p.bloom, p.curvature, p.vignette, p.persistence, p.glass),
+                (0.0, 0.0, 0.0, 0.0, 0.0),
                 "{name}"
             );
         }

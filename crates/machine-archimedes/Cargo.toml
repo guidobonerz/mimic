@@ -13,3 +13,4 @@ mimic-core.workspace = true
 cpu-arm.workspace = true
 chips-acorn.workspace = true
 basic-dialects.workspace = true
+devices-printer.workspace = true
