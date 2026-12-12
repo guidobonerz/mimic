@@ -166,9 +166,12 @@ mod capture {
             .min_by_key(|f| badness(f));
         if let Some(best) = best {
             if *best != camera.camera_format() {
-                camera
-                    .set_camera_format(*best)
-                    .map_err(|e| format!("{best}: {e}"))?;
+                // nokhwa marks this deprecated in favour of a request that
+                // is matched against the formats again; the exact format
+                // chosen above is what is wanted here.
+                #[allow(deprecated)]
+                let set = camera.set_camera_format(*best);
+                set.map_err(|e| format!("{best}: {e}"))?;
             }
         }
         Ok(camera)

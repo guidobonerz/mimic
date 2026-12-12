@@ -11,6 +11,13 @@ publish = false
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Loops over a chip's registers, sprites or voices by number index several
+# things by that number and name it in the code's comments; clippy's wish
+# for iterators there (stricter since Rust 1.100) would hide the hardware
+# numbering.
+[workspace.lints.clippy]
+needless_range_loop = "allow"
+
 [workspace.dependencies]
 mimic-core = { path = "crates/mimic-core" }
 cpu-6502 = { path = "crates/cpu-6502" }

@@ -297,8 +297,8 @@ impl Net {
             con: r.u16()? & 7,
             ..Net::default()
         };
-        for k in 0..3 {
-            n.mac[k] = r.u16()?;
+        for word in &mut n.mac {
+            *word = r.u16()?;
         }
         n.txr = (r.u16()?, r.u16()?);
         n.rxr = (r.u16()?, r.u16()?);

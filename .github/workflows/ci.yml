@@ -1,12 +1,18 @@
 name: CI
 
-# Runs only for a pushed version tag `v*` (alongside build.yml) or when
-# started by hand; plain pushes and pull requests build nothing.
+# Runs for every push to a branch and for a pushed version tag `v*`
+# (alongside build.yml), or when started by hand; pull requests build nothing.
 
 on:
   push:
+    branches: ["**"]
     tags: ["v*"]
   workflow_dispatch:
+
+# A newer push to the same branch or tag replaces the run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -76,10 +82,12 @@ jobs:
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show
       - uses: Swatinem/rust-cache@v2
-      # Native-only crates are excluded; everything else must stay wasm-compatible.
+      # Native-only crates are excluded (mimic-record loads a C library);
+      # everything else must stay wasm-compatible.
       - run: >
           cargo build --target wasm32-unknown-unknown --workspace
           --exclude mimic-desktop --exclude mimic-headless --exclude mimic-debug
+          --exclude mimic-record
       # The web frontend: every machine runs as WebAssembly (stub ROMs, Node).
       - name: Web frontend smoke test
         shell: bash
