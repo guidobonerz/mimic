@@ -743,10 +743,21 @@ fn tcp_through_real_sockets_reaches_a_local_echo_server() {
     g.frame(&frame(MSEQ + 1, h, ACK, &[]), now, &mut o);
     let now = t0.elapsed().as_millis() as u64;
     let r = g.frame(&frame(MSEQ + 1, h, ACK | PSH, b"steam"), now, &mut o);
-    assert_eq!(r.len(), 1, "the data is acknowledged");
+    assert!(!r.is_empty(), "the data is acknowledged");
+    // A quick echo server's answer may already come with the
+    // acknowledgement (seen on a Windows CI runner).
+    let mut early: Vec<Got> = r
+        .iter()
+        .map(|f| got_from(f, there))
+        .filter(|d| !d.data.is_empty())
+        .collect();
     let mut echoed = Vec::new();
     while echoed.len() < 5 {
-        let d = wait(&mut g, &mut o);
+        let d = if early.is_empty() {
+            wait(&mut g, &mut o)
+        } else {
+            early.remove(0)
+        };
         echoed.extend_from_slice(&d.data);
         let now = t0.elapsed().as_millis() as u64;
         g.frame(

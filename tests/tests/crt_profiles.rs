@@ -366,12 +366,14 @@ fn pet_monitors_tint_luma() {
     let card = pet_card();
     let green = video_crt::render(&card.frame(), &Profile::preset("pet-green").unwrap(), 1);
     let white = video_crt::render(&card.frame(), &Profile::preset("pet-white").unwrap(), 1);
+    // In the middle line: a curved picture's edge is soft (dimmer).
+    let y = green.height / 2;
     let lit = (0..green.width)
-        .find(|&x| green.pixel(x, 0)[1] > 128)
+        .find(|&x| green.pixel(x, y)[1] > 128)
         .expect("a lit pixel");
-    let [r, g, b] = green.pixel(lit, 0);
+    let [r, g, b] = green.pixel(lit, y);
     assert!(g > 200 && r < 120 && b < 40, "green phosphor {r} {g} {b}");
-    let [r, g, b] = white.pixel(lit, 0);
+    let [r, g, b] = white.pixel(lit, y);
     assert!(r > 180 && g > 180 && b > 200, "white phosphor {r} {g} {b}");
 }
 

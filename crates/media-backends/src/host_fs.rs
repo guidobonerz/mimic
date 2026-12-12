@@ -63,9 +63,6 @@ fn stat_of(m: &fs::Metadata) -> FileStat {
 /// A link of any kind: symbolic link, or a Windows reparse point
 /// (junction) that `is_symlink` may not report.
 fn is_link(m: &fs::Metadata) -> bool {
-    if m.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -74,7 +71,7 @@ fn is_link(m: &fs::Metadata) -> bool {
             return true;
         }
     }
-    false
+    m.file_type().is_symlink()
 }
 
 impl FsFolder {
