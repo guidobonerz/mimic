@@ -366,21 +366,28 @@ impl Button {
 /// The snapshot button's label.
 const SNAPSHOT: &str = " snapshot ";
 pub const BUTTON: Rgb = [0x3A, 0x3A, 0x3A];
+/// The record button's labels (the same width) and its colour while a
+/// recording runs.
+const RECORD: &str = " record ";
+const RECORDING: &str = "  stop  ";
+const RECORD_ON: Rgb = [0xB0, 0x28, 0x28];
 
 /// Knob and track colours of the speed slider.
 const TRACK: Rgb = [0x50, 0x50, 0x50];
 const KNOB: Rgb = [0x2E, 0x8B, 0x4A];
 
 /// Draw the speed slider (step `speed` of [`SPEEDS`]), the snapshot
-/// button and then `segments`, separated by " | ", into an RGBA strip
-/// `width` pixels wide and [`height`]`(size)` high; text beyond the width
-/// is cut off. Returns the pixels, the slider's track and the button.
+/// button, the record button (red and "stop" while `recording`) and then
+/// `segments`, separated by " | ", into an RGBA strip `width` pixels wide
+/// and [`height`]`(size)` high; text beyond the width is cut off. Returns
+/// the pixels, the slider's track and the two buttons.
 pub fn render(
     segments: &[(String, Rgb)],
     speed: usize,
+    recording: bool,
     width: u32,
     size: RasterHeight,
-) -> (Vec<u8>, Slider, Button) {
+) -> (Vec<u8>, Slider, Button, Button) {
     let mut strip = Strip::new(width, size);
     let mut x = size.val() / 2;
     x = strip.text(x, "speed ", DIM);
@@ -411,11 +418,24 @@ pub fn render(
     };
     strip.fill(button.x0, button.x1, 2, BUTTON);
     x = strip.text(x, SNAPSHOT, TEXT);
+    x = strip.text(x, " ", DIM);
+    let label = if recording { RECORDING } else { RECORD };
+    let record = Button {
+        x0: x,
+        x1: x + strip.text_width(label),
+    };
+    strip.fill(
+        record.x0,
+        record.x1,
+        2,
+        if recording { RECORD_ON } else { BUTTON },
+    );
+    x = strip.text(x, label, TEXT);
     for (text, colour) in segments {
         x = strip.text(x, " | ", DIM);
         x = strip.text(x, text, *colour);
     }
-    (strip.px, slider, button)
+    (strip.px, slider, button, record)
 }
 
 /// An RGBA strip one text line high at window resolution.
@@ -551,7 +571,7 @@ mod tests {
     #[test]
     fn render_draws_text_and_clips() {
         let size = RasterHeight::Size16;
-        let (px, _, _) = render(&[("I".into(), TEXT)], NORMAL_SPEED, 400, size);
+        let (px, _, _, _) = render(&[("I".into(), TEXT)], NORMAL_SPEED, false, 400, size);
         assert_eq!(px.len(), 400 * height(size) as usize * 4);
         assert!(
             px.chunks(4).any(|p| p[0] > BACKGROUND[0] + 0x40),
@@ -559,7 +579,7 @@ mod tests {
         );
         assert!(px.chunks(4).all(|p| p[3] == 255));
         assert_eq!(
-            render(&[], NORMAL_SPEED, 4, size).0[..4],
+            render(&[], NORMAL_SPEED, false, 4, size).0[..4],
             [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], 255],
             "glyph beyond the width is cut off"
         );
@@ -568,11 +588,21 @@ mod tests {
     #[test]
     fn speed_slider_steps_follow_the_pointer() {
         let size = RasterHeight::Size16;
-        let (px, s, b) = render(&[], NORMAL_SPEED, 600, size);
+        let (px, s, b, r) = render(&[], NORMAL_SPEED, false, 600, size);
         assert!(
             b.x0 >= s.x1 && b.contains((b.x0 + 1) as f64),
             "snapshot button after the slider"
         );
+        assert!(
+            r.x0 >= b.x1 && !r.contains(b.x0 as f64),
+            "record button after it"
+        );
+        // While recording the button is as wide and red.
+        let (on, _, _, r_on) = render(&[], NORMAL_SPEED, true, 600, size);
+        assert_eq!((r_on.x0, r_on.x1), (r.x0, r.x1));
+        let top = 3 * 600 * 4 + (r.x0 + 1) * 4;
+        assert_eq!(on[top..top + 3], RECORD_ON);
+        assert_eq!(px[top..top + 3], BUTTON);
         assert!(s.x1 > s.x0);
         let cell = (s.x1 - s.x0) / SPEEDS.len();
         // The knob sits in the cell of the current step.

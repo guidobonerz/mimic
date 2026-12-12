@@ -99,6 +99,7 @@ crates/
   mimic-machines/    Fills the machine registry; the only crate that links every machine-*
   mimic-debug/       Debug server: native protocol + adapter (VICE binary monitor)
   mimic-preview/     Frame encoders, snapshot endpoint, WebSocket stream, overlays
+  mimic-record/      Video recording of picture and sound (H.264/AAC in MP4/MKV) for the desktop and headless frontends; the encoder is the mimicrec library (FFmpeg behind shim/mimicrec.c, built by tools/build-mimicrec.sh, loaded at run time, GPL, never committed)
   mimic-desktop/  mimic-web/  mimic-headless/   Frontends
 tests/             Integration tests, reference frames, test-suite runners
 tools/             Python debug client, scripts

@@ -18,12 +18,16 @@ mimic-cheats.workspace = true
 mimic-machines.workspace = true
 mimic-debug.workspace = true
 mimic-preview.workspace = true
+mimic-record.workspace = true
 video-crt.workspace = true
 media-backends.workspace = true
 mimic-input.workspace = true
 mimic-profile.workspace = true
 
 [features]
+# Video recording linked in: FFmpeg (MIMIC_FFMPEG_PREFIX) becomes part of
+# the program instead of the run-time mimicrec library (release builds).
+record-static = ["mimic-record/static"]
 default = []
 # Real hardware (see `--help`): Greaseweazle flux imports and real
 # Commodore drives through OpenCBM. Off by default; neither needs anything

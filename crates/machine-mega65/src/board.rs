@@ -257,6 +257,14 @@ impl Board {
         self.devices[0x168..0x170].copy_from_slice(&quotient.to_le_bytes());
     }
 
+    /// A video frame ended: FRAMECOUNT (`$D7FA`, "count number of elapsed
+    /// video frames", the `@IO` line of the MEGA65 core's `gs4510.vhdl`)
+    /// goes up by one and wraps at 256. Programs wait for it to change to
+    /// pass a frame. It lives in `devices`, so the savestate keeps it.
+    pub fn frame_end(&mut self) {
+        self.devices[0x1fa] = self.devices[0x1fa].wrapping_add(1);
+    }
+
     /// The MEGA65 devices' registers read (`$D600`–`$D7FF`).
     fn device_peek(&self, reg: u16) -> u8 {
         let k = &self.keyboard;
@@ -543,6 +551,8 @@ impl Board {
                     self.devices[0x100] = v;
                 }
             }
+            // FRAMECOUNT only counts (an assumption: writes do nothing).
+            0x7fa if p != Personality::C64 => {}
             0x600..=0x7ff if p != Personality::C64 => self.devices[usize::from(reg - 0x600)] = v,
             0x800..=0xbff => self.write_colour(usize::from(reg - 0x800), v),
             0xc00..=0xfff if cram2k => self.write_colour(usize::from(reg - 0x800), v),

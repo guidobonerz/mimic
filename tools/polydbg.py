@@ -789,6 +789,33 @@ def cmd_record_stop(c, args):
     print("%d events" % len(replay["events"]))
 
 
+def capture_line(r):
+    if not r.get("active") and "path" not in r:
+        return "no recording"
+    return "%s %s (%s): %.1f s, %d frame(s)" % (
+        "recording" if r["active"] else "recorded", r["path"], r["tracks"],
+        r["seconds"], r["frames"])
+
+
+def cmd_capture(c, args):
+    if args.action == "start":
+        import os
+        params = {}
+        if args.file:
+            # The frontend opens the file: give it the whole path.
+            params["path"] = os.path.abspath(args.file)
+        if args.tracks:
+            params["tracks"] = args.tracks
+        if args.scale:
+            params["scale"] = args.scale
+        r = c.call("capture_start", **params)
+    elif args.action == "stop":
+        r = c.call("capture_stop")
+    else:
+        r = c.call("capture_status")
+    out(args, r, [capture_line(r)])
+
+
 def cmd_replay(c, args):
     with open(args.file) as f:
         r = c.call("replay_input", replay=json.load(f))
@@ -1071,6 +1098,14 @@ def build_parser(shell=False):
     add("record-start", cmd_record_start, "start recording input")
     sp = add("record-stop", cmd_record_stop, "stop recording; write the replay file")
     sp.add_argument("file")
+    sp = add("capture", cmd_capture,
+             "video recording by the frontend: start [FILE], stop, status "
+             "(.mp4/.mkv, sound only .m4a; without FILE a new file in "
+             "~/.mimic/recordings)")
+    sp.add_argument("action", choices=["start", "stop", "status"])
+    sp.add_argument("file", nargs="?")
+    sp.add_argument("--tracks", choices=["av", "video", "audio"])
+    sp.add_argument("--scale", type=int, help="rows per field line (default 2)")
     sp = add("replay", cmd_replay, "replay a recording")
     sp.add_argument("file")
     sp = add("search", cmd_search, "cheat search: start, results, or a narrowing operation")

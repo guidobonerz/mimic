@@ -31,6 +31,63 @@ pub trait HostServices: Send {
     /// Open an image file on this host (copy-on-write: the file stays
     /// untouched until the slot is flushed).
     fn open_media(&self, path: &str) -> Result<Media, String>;
+
+    /// Begin recording the machine's picture and sound into a video file
+    /// (`capture_start`); `frame` is the machine's picture now. The
+    /// frontend feeds the recording from its emulation loop. The default:
+    /// a frontend that cannot record.
+    fn capture_start(
+        &self,
+        _request: &CaptureRequest,
+        _frame: &mimic_core::FrameRef<'_>,
+    ) -> Result<CaptureInfo, String> {
+        Err("this frontend cannot record".into())
+    }
+
+    /// Finish the recording (`capture_stop`).
+    fn capture_stop(&self) -> Result<CaptureInfo, String> {
+        Err("this frontend cannot record".into())
+    }
+
+    /// The running recording (`capture_status`); `None` without one.
+    fn capture_status(&self) -> Option<CaptureInfo> {
+        None
+    }
+}
+
+/// What `capture_start` asks for; everything is optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureRequest {
+    /// The file on the frontend's host; its ending chooses the container.
+    /// `None`: the frontend picks a new file.
+    pub path: Option<String>,
+    /// `av`, `video` or `audio`.
+    pub tracks: Option<String>,
+    /// Rows per field line.
+    pub scale: Option<u32>,
+}
+
+/// A recording's state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureInfo {
+    pub active: bool,
+    pub path: String,
+    pub tracks: String,
+    pub frames: u64,
+    /// Emulated seconds recorded.
+    pub seconds: f64,
+}
+
+impl CaptureInfo {
+    pub fn json(&self) -> Value {
+        json!({
+            "active": self.active,
+            "path": self.path,
+            "tracks": self.tracks,
+            "frames": self.frames,
+            "seconds": self.seconds,
+        })
+    }
 }
 
 /// Version of the recording format.

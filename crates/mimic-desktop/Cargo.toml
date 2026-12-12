@@ -20,6 +20,7 @@ mimic-core.workspace = true
 mimic-machines.workspace = true
 mimic-debug.workspace = true
 mimic-preview.workspace = true
+mimic-record.workspace = true
 video-crt.workspace = true
 mimic-input.workspace = true
 mimic-profile.workspace = true
@@ -43,6 +44,9 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-nat
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [features]
+# Video recording linked in: FFmpeg (MIMIC_FFMPEG_PREFIX) becomes part of
+# the program instead of the run-time mimicrec library (release builds).
+record-static = ["mimic-record/static"]
 default = ["camera"]
 # --glass-camera: a live camera mirrored in the monitor's glass.
 camera = ["dep:nokhwa"]

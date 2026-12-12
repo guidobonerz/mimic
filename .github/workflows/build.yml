@@ -4,13 +4,24 @@ name: Build
 # macOS (Apple Silicon and Intel). Runs only for a pushed version tag `v*` and
 # attaches the packages to a GitHub release for that tag. No ROMs are packaged
 # (golden rule 6).
+#
+# Video recording is linked in: the static FFmpeg + x264 libraries come from
+# this repository's 'ffmpeg-prebuilt' release (ffmpeg-prebuilt.yml, started by
+# hand) and go straight into both programs (crate mimic-record, feature
+# `static`), as the go64u project does. They are MinGW libraries on Windows,
+# so the Windows programs are built for x86_64-pc-windows-gnu inside MSYS2.
+# The packaged programs contain FFmpeg and x264 (GPL).
 
 on:
   push:
     tags: ["v*"]
 
+# FFMPEG_VERSION and X264_REF must stay the same as in ffmpeg-prebuilt.yml:
+# the download step below refuses libraries built from other versions.
 env:
   CARGO_TERM_COLOR: always
+  FFMPEG_VERSION: 'n8.0'
+  X264_REF: 'b35605ace3ddf7c1a5d67a2eb553f034aef41d55'
 
 jobs:
   build:
@@ -23,28 +34,49 @@ jobs:
             upx: true
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            ffmpeg: linux-amd64
             exe: ""
           - name: windows-x86_64
             upx: true
             os: windows-latest
-            target: x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-gnu
+            ffmpeg: windows-amd64
             exe: .exe
           - name: macos-arm64
             upx: false
             os: macos-latest
             target: aarch64-apple-darwin
+            ffmpeg: macos-arm64
             exe: ""
           - name: macos-x86_64
             upx: false
             os: macos-latest
             target: x86_64-apple-darwin
+            ffmpeg: macos-amd64
             exe: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - name: System libraries for the desktop frontend (ALSA, udev)
+      - name: System libraries for the desktop frontend (ALSA, udev) and the FFmpeg link (pkg-config, zstd, zlib)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config zstd zlib1g-dev
+      - name: Tools for the FFmpeg link (macOS)
+        if: runner.os == 'macOS'
+        run: brew install pkg-config zstd
+      # MinGW's gcc links the Windows programs (the FFmpeg libraries are
+      # MinGW's); the Windows PATH is inherited so that cargo and gh are found.
+      - name: MSYS2 with MinGW (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkg-config
+            mingw-w64-x86_64-zstd
+            tar
       - name: Install toolchain from rust-toolchain.toml
         run: |
           rustup show
@@ -52,8 +84,83 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      - name: Build mimic-desktop and mimic-headless
-        run: cargo build --release --locked --target ${{ matrix.target }} -p mimic-desktop -p mimic-headless
+      # The static FFmpeg + x264 libraries from the 'ffmpeg-prebuilt' release.
+      # A failure here: that release is missing or from other versions; run
+      # `gh workflow run ffmpeg-prebuilt.yml --ref main` and try again.
+      - name: Download the prebuilt FFmpeg libraries (Linux/macOS)
+        if: runner.os != 'Windows'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASSET: ffmpeg-static-${{ matrix.ffmpeg }}.tar.zst
+        run: |
+          set -e -o pipefail
+          if ! gh release download ffmpeg-prebuilt \
+                --repo "${{ github.repository }}" \
+                --pattern "$ASSET" --output "$ASSET"; then
+            echo "::error::'$ASSET' is not in the 'ffmpeg-prebuilt' release."
+            echo "::error::Run: gh workflow run ffmpeg-prebuilt.yml --ref main"
+            exit 1
+          fi
+          mkdir -p ffmpeg-static
+          # Through a pipe: macOS's tar cannot read with --use-compress-program.
+          zstd -d --stdout "$ASSET" | tar -xf - -C ffmpeg-static
+          rm "$ASSET"
+          test -f ffmpeg-static/prefix/lib/libavcodec.a
+          cat ffmpeg-static/prefix/PREBUILT_VERSION
+          grep -q "^FFMPEG_VERSION=${FFMPEG_VERSION}$" ffmpeg-static/prefix/PREBUILT_VERSION
+          grep -q "^X264_REF=${X264_REF}$" ffmpeg-static/prefix/PREBUILT_VERSION
+          echo "MIMIC_FFMPEG_PREFIX=$PWD/ffmpeg-static/prefix" >> "$GITHUB_ENV"
+      - name: Download the prebuilt FFmpeg libraries (Windows / MSYS2)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ASSET: ffmpeg-static-${{ matrix.ffmpeg }}.tar.zst
+        run: |
+          set -e -o pipefail
+          export PATH="/mingw64/bin:$PATH"
+          if ! gh release download ffmpeg-prebuilt \
+                --repo "${{ github.repository }}" \
+                --pattern "$ASSET" --output "$ASSET"; then
+            echo "::error::'$ASSET' is not in the 'ffmpeg-prebuilt' release."
+            echo "::error::Run: gh workflow run ffmpeg-prebuilt.yml --ref main"
+            exit 1
+          fi
+          mkdir -p ffmpeg-static
+          zstd -d --stdout "$ASSET" | tar -xf - -C ffmpeg-static
+          rm "$ASSET"
+          test -f ffmpeg-static/prefix/lib/libavcodec.a
+          cat ffmpeg-static/prefix/PREBUILT_VERSION
+          grep -q "^FFMPEG_VERSION=${FFMPEG_VERSION}$" ffmpeg-static/prefix/PREBUILT_VERSION
+          grep -q "^X264_REF=${X264_REF}$" ffmpeg-static/prefix/PREBUILT_VERSION
+      - name: Build mimic-desktop and mimic-headless with FFmpeg linked in (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: >
+          cargo build --release --locked --target ${{ matrix.target }}
+          -p mimic-desktop -p mimic-headless
+          --features mimic-desktop/record-static,mimic-headless/record-static
+      # In the MSYS2 shell: MinGW's gcc and pkg-config first on the PATH; the
+      # prefix as a mixed path (D:/a/...), which both MSYS2 and native tools
+      # read. mimic-record's build script links everything statically, so the
+      # programs need no MinGW DLL.
+      - name: Build mimic-desktop and mimic-headless with FFmpeg linked in (Windows / MSYS2)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -e
+          export PATH="/mingw64/bin:$PATH"
+          export MIMIC_FFMPEG_PREFIX="$(cygpath -m "$(pwd)/ffmpeg-static/prefix")"
+          cargo build --release --locked --target ${{ matrix.target }} \
+            -p mimic-desktop -p mimic-headless \
+            --features mimic-desktop/record-static,mimic-headless/record-static
+          # No MinGW or MSYS2 DLL may be left among the imports.
+          for exe in mimic.exe mimic-headless.exe; do
+            if objdump -p "target/${{ matrix.target }}/release/$exe" | grep "DLL Name" \
+                | grep -i -E "lib[a-z0-9_+-]*\.dll|zlib1\.dll|msys-"; then
+              echo "::error::$exe still needs a MinGW DLL"
+              exit 1
+            fi
+          done
       - name: Version from the tag (v0.2.0 → 0.2.0)
         shell: bash
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"

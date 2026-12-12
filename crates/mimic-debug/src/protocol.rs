@@ -91,6 +91,14 @@
 //! keyboard types while it runs (a pasted BASIC listing; line ends are
 //! RETURN), `type` without text asks how much is waiting, `type_cancel`
 //! drops the rest; `"type": true|false` in `capabilities`.
+//! 14 adds video capture by the frontend: `capture_start {path?, tracks?,
+//! scale?}` records the machine's raw picture (pixel aspect corrected, no
+//! monitor effects) and sound into a video file on the frontend's host
+//! (`tracks`: `av`, `video`, `audio`; `scale`: rows per field line; without
+//! `path` the frontend names a new file), `capture_stop` finishes it,
+//! `capture_status` asks; all answer `{active, path, tracks, frames,
+//! seconds}` (`capture_status` without a recording: `{active: false}`). An
+//! error when the frontend cannot record.
 //!
 //! Every change to this message set needs a contract test and a bump of
 //! [`PROTOCOL_VERSION`].
@@ -103,7 +111,7 @@ use serde_json::{json, Value};
 use mimic_core::{BeamPos, StopReason};
 
 pub const PROTOCOL_NAME: &str = "mimic-debug";
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Request {
@@ -459,6 +467,14 @@ pub enum Command {
     ReplayInput {
         replay: Value,
     },
+    /// Record picture and sound into a video file on the frontend's host.
+    CaptureStart {
+        path: Option<String>,
+        tracks: Option<String>,
+        scale: Option<u32>,
+    },
+    CaptureStop,
+    CaptureStatus,
 }
 
 /// `break_add` arguments. `kind` is `exec` (default), `read`, `write`,
@@ -573,6 +589,9 @@ pub const COMMANDS: &[&str] = &[
     "record_start",
     "record_stop",
     "replay_input",
+    "capture_start",
+    "capture_stop",
+    "capture_status",
     "freeze_add",
     "freeze_remove",
     "freeze_toggle",

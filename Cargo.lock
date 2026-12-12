@@ -2792,6 +2792,7 @@ dependencies = [
  "mimic-machines",
  "mimic-preview",
  "mimic-profile",
+ "mimic-record",
  "nokhwa",
  "noto-sans-mono-bitmap",
  "png",
@@ -2815,6 +2816,7 @@ dependencies = [
  "mimic-machines",
  "mimic-preview",
  "mimic-profile",
+ "mimic-record",
  "video-crt",
 ]
 
@@ -2890,6 +2892,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "mimic-record"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "libloading",
+ "mimic-core",
+ "video-crt",
 ]
 
 [[package]]

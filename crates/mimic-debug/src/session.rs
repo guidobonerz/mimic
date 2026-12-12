@@ -1097,6 +1097,26 @@ impl Session {
             Command::RecordStart => Ok(self.record_start()),
             Command::RecordStop => self.record_stop(),
             Command::ReplayInput { replay } => self.replay_input(&replay),
+            Command::CaptureStart {
+                path,
+                tracks,
+                scale,
+            } => {
+                let request = crate::host::CaptureRequest {
+                    path,
+                    tracks,
+                    scale,
+                };
+                let info = self
+                    .host()?
+                    .capture_start(&request, &self.machine.framebuffer())?;
+                Ok(info.json())
+            }
+            Command::CaptureStop => Ok(self.host()?.capture_stop()?.json()),
+            Command::CaptureStatus => Ok(match self.host()?.capture_status() {
+                Some(info) => info.json(),
+                None => json!({"active": false}),
+            }),
             Command::TraceStop => {
                 self.hooks.set_trace(TraceConfig::default());
                 Ok(json!({}))

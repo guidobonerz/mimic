@@ -15,7 +15,7 @@ import tomllib
 # Crate-name pattern -> internal crates it may depend on (patterns allowed).
 # First matching rule wins; a workspace crate with no rule is an error.
 FRONTEND_DEPS = ["mimic-core", "mimic-machines", "mimic-debug", "mimic-preview", "video-crt",
-                 "mimic-input", "media-backends", "mimic-profile", "mimic-cheats"]
+                 "mimic-input", "media-backends", "mimic-profile", "mimic-cheats", "mimic-record"]
 RULES = [
     ("mimic-core", []),
     ("cpu-*", ["mimic-core"]),
@@ -39,6 +39,7 @@ RULES = [
     ("mimic-machines", ["mimic-core", "machine-*", "devices-input", "devices-net"]),
     ("mimic-debug", ["mimic-core", "mimic-preview", "video-crt", "mimic-cheats"]),  # golden rule 1; preview encoders for gfx_get
     ("mimic-preview", ["mimic-core", "video-crt"]),    # golden rule 1
+    ("mimic-record", ["mimic-core", "video-crt"]),     # recording: frontends only; no machine knowledge
     ("mimic-desktop", FRONTEND_DEPS),
     ("mimic-web", FRONTEND_DEPS),
     ("mimic-headless", FRONTEND_DEPS),

@@ -234,6 +234,23 @@ pub struct Shared {
     pub snapshot_dir: Mutex<Option<std::path::PathBuf>>,
     /// The last snapshot's message for the footer and when it was saved.
     pub snapshot_done: Mutex<Option<(String, Instant)>>,
+    /// Set by the footer's record button, Ctrl+E and `--record`: start a
+    /// video recording, or finish the running one.
+    pub record: AtomicBool,
+    /// Published by the emulation thread: a recording runs (also one the
+    /// debugger started).
+    pub recording: AtomicBool,
+    /// How the next recording is made.
+    pub record_request: Mutex<RecordRequest>,
+}
+
+/// What the record button starts.
+#[derive(Clone, Debug, Default)]
+pub struct RecordRequest {
+    /// `--record FILE`: the first recording's file; afterwards (and
+    /// without it) a new `<machine>-NNN.mp4` in `~/.mimic/recordings`.
+    pub path: Option<String>,
+    pub tracks: mimic_record::Tracks,
 }
 
 /// Datasette keys: the buttons of a tape slot in the media panel.
@@ -331,6 +348,9 @@ impl Shared {
             snapshot_name: Mutex::new(String::from("mimic")),
             snapshot_dir: Mutex::new(None),
             snapshot_done: Mutex::new(None),
+            record: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
+            record_request: Mutex::default(),
         }
     }
 }
@@ -910,7 +930,18 @@ pub fn spawn(
         };
         let mut session = Session::new(machine, machine_id);
         session.set_running(true);
-        session.set_host(Box::new(crate::host::FrontendHost));
+        // Video recording: the footer's button, Ctrl+E, `--record` and the
+        // debugger's `capture_*` commands share it; this loop feeds it.
+        let capture = mimic_record::Control::new(
+            &shared
+                .snapshot_name
+                .lock()
+                .map(|n| n.clone())
+                .unwrap_or_default(),
+        );
+        session.set_host(Box::new(crate::host::FrontendHost {
+            capture: Some(capture.clone()),
+        }));
         if let Some(tap) = preview.clone() {
             let idle_tap = tap.clone();
             session.set_overlay_wants(tap.overlay_wants());
@@ -1265,6 +1296,45 @@ pub fn spawn(
                     *s = Some((msg, Instant::now()));
                 }
             }
+            if shared.record.swap(false, Ordering::Relaxed) {
+                let msg = if capture.active() {
+                    match capture.stop() {
+                        Ok(s) => format!("recorded {} ({:.1} s)", s.path.display(), s.seconds),
+                        Err(e) => format!("recording: {e}"),
+                    }
+                } else {
+                    let request = shared
+                        .record_request
+                        .lock()
+                        .map(|mut r| RecordRequest {
+                            // The named file is for the first recording.
+                            path: r.path.take(),
+                            ..r.clone()
+                        })
+                        .unwrap_or_default();
+                    match capture.start_named(
+                        request.path.as_deref(),
+                        Some(request.tracks.name()),
+                        None,
+                        &session.machine().framebuffer(),
+                    ) {
+                        Ok(s) => format!("recording to {}", s.path.display()),
+                        Err(e) => format!("recording: {e}"),
+                    }
+                };
+                if let Ok(mut s) = shared.snapshot_done.lock() {
+                    *s = Some((msg, Instant::now()));
+                }
+            }
+            if let Some(e) = capture.take_error() {
+                if let Ok(mut s) = shared.snapshot_done.lock() {
+                    *s = Some((format!("recording stopped: {e}"), Instant::now()));
+                }
+            }
+            let recording = capture.status();
+            shared
+                .recording
+                .store(recording.is_some(), Ordering::Relaxed);
             // The side panel's handle shows whether or not the footer does.
             {
                 let mut f = tracker.snapshot(session.machine_mut(), frame_time.as_secs_f64() * 1e3);
@@ -1274,6 +1344,15 @@ pub fn spawn(
                         .as_ref()
                         .filter(|(_, at)| at.elapsed() < Duration::from_secs(4))
                         .map(|(m, _)| m.clone());
+                }
+                if let (None, Some(r)) = (&f.note, &recording) {
+                    let secs = r.seconds as u64;
+                    f.note = Some(format!(
+                        "REC {}:{:02} {}",
+                        secs / 60,
+                        secs % 60,
+                        file_name(&r.path.display().to_string())
+                    ));
                 }
                 if f.note.is_none() && session.typing() {
                     f.note = Some(format!(
@@ -1445,7 +1524,10 @@ pub fn spawn(
             }
 
             let slice_start = Instant::now();
-            session.machine_mut().set_warp(unseen);
+            // A recording wants every picture drawn.
+            session
+                .machine_mut()
+                .set_warp(unseen && recording.is_none());
             let before = session.machine().now();
             session.run_slice();
             // The frame's length in cycles, for the keys' shortest times.
@@ -1466,6 +1548,13 @@ pub fn spawn(
             }
             samples.clear();
             let format = session.machine_mut().audio(&mut samples);
+            if capture.active() {
+                // Emulated time: every field and its sound, whatever speed
+                // the window runs at.
+                let m = session.machine();
+                let field = m.beam().map_or(m.now().0, |b| b.frame);
+                capture.feed(&m.framebuffer(), field, &samples, format);
+            }
             quiet_frames = if audible(&samples) {
                 0
             } else {
@@ -1540,6 +1629,13 @@ pub fn spawn(
                         eprintln!("rewind: a state every {want} frames (load {load:.2})");
                     }
                 }
+            }
+        }
+        // The window closes: the recording gets its end.
+        if capture.active() {
+            match capture.stop() {
+                Ok(s) => eprintln!("recorded {} ({:.1} s)", s.path.display(), s.seconds),
+                Err(e) => eprintln!("recording: {e}"),
             }
         }
         // The window closes: what the cartridge's flash still holds unsaved.

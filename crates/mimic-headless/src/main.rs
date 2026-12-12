@@ -87,6 +87,13 @@ usage: mimic-headless [options]
   --snapshot FILE.png   write the last frame as PNG
   --snapshot-every N    with --snapshot: also write FILE-<frame>.png every N frames
   --wav FILE.wav        write the audio of the run (16-bit PCM)
+  --record FILE         record the run as a video: H.264 and AAC in an .mp4 or
+                        .mkv file (sound only: .m4a, .mka), a picture every
+                        frame in emulated time; always the raw picture
+                        (right aspect, 2 rows per line; --crt does not
+                        apply). Needs the mimicrec library
+                        (tools/build-mimicrec.sh)
+  --record-tracks WHAT  av (default), video or audio
   --screen NAME         snapshot this screen (C128: vic or vdc; default: main)
   --crt PROFILE[:N]     snapshot through a monitor profile (raw, lite, 1702,
                         1084s, 1084s-rgb, tv, pal-tv, ntsc-tv, pet-white,
@@ -139,6 +146,8 @@ struct Args {
     snapshot: Option<String>,
     snapshot_every: u64,
     wav: Option<String>,
+    record: Option<String>,
+    record_tracks: mimic_record::Tracks,
     crt: Option<(String, u32)>,
     screen: Option<String>,
     load_state: Option<String>,
@@ -234,6 +243,12 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 args.snapshot_every = n.parse().map_err(|_| format!("bad frame count '{n}'"))?;
             }
             "--wav" => args.wav = Some(value("--wav")?),
+            "--record" => args.record = Some(value("--record")?),
+            "--record-tracks" => {
+                let v = value("--record-tracks")?;
+                args.record_tracks = mimic_record::Tracks::parse(&v)
+                    .ok_or_else(|| format!("bad --record-tracks '{v}' (av, video, audio)"))?;
+            }
             "--screen" => args.screen = Some(value("--screen")?),
             "--crt" => {
                 let v = value("--crt")?;
@@ -640,7 +655,22 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         for file in &cheats {
             session.apply_cheat_file(file)?;
         }
-        session.set_host(Box::new(host::FrontendHost));
+        // Recording (`--record`, the protocol's `capture_*` commands): fed
+        // by the frame hook below.
+        let capture = mimic_record::Control::new(&args.machine);
+        session.set_host(Box::new(host::FrontendHost {
+            capture: Some(capture.clone()),
+        }));
+        if let Some(path) = &args.record {
+            capture
+                .start_named(
+                    Some(path),
+                    Some(args.record_tracks.name()),
+                    None,
+                    &session.machine().framebuffer(),
+                )
+                .map_err(|e| format!("--record: {e}"))?;
+        }
         session.set_host_journal(journal.clone());
         // Only with `--type`: a machine without a keyboard (2600, NES …)
         // cannot type, and --debug would refuse to start on it.
@@ -650,20 +680,34 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         let tap = args.preview.map(|_| {
             let tap = FrameTap::new();
             tap.publish(session.machine(), args.run);
-            let hook_tap = tap.clone();
             let idle_tap = tap.clone();
             session.set_overlay_wants(tap.overlay_wants());
             session.set_idle_hook(Box::new(move |m| idle_tap.idle(m)));
-            // No audio device here: the samples go to raw streams only.
-            let mut samples = Vec::new();
-            session.set_frame_hook(Box::new(move |m, running| {
-                hook_tap.frame(m, running);
-                samples.clear();
-                let format = m.audio(&mut samples);
-                hook_tap.publish_audio(&samples, format);
-            }));
             tap
         });
+        {
+            // No audio device here: the samples go to the preview's raw
+            // streams and to a recording. They are taken every frame even
+            // when nobody wants them, so that a recording begun later
+            // starts with the sound of its first frame.
+            let hook_tap = tap.clone();
+            let feed = capture.clone();
+            let mut samples = Vec::new();
+            session.set_frame_hook(Box::new(move |m, running| {
+                if let Some(tap) = &hook_tap {
+                    tap.frame(m, running);
+                }
+                samples.clear();
+                let format = m.audio(&mut samples);
+                if let Some(tap) = &hook_tap {
+                    tap.publish_audio(&samples, format);
+                }
+                if feed.active() {
+                    let field = m.beam().map_or(m.now().0, |b| b.frame);
+                    feed.feed(&m.framebuffer(), field, &samples, format);
+                }
+            }));
+        }
         let server = DebugServer::start(
             session,
             ServerConfig {
@@ -729,6 +773,12 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
             eprintln!("live preview on http://{}/", p.addr());
         }
         server.wait();
+        if capture.active() {
+            match capture.stop() {
+                Ok(s) => eprintln!("recorded {}: {:.1} s", s.path.display(), s.seconds),
+                Err(e) => eprintln!("recording: {e}"),
+            }
+        }
         if let Some(p) = preview {
             p.shutdown();
         }
@@ -760,6 +810,25 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
         return Err(format!("{} cannot type text", args.machine));
     }
     let mut cart_save = media_backends::image::CartAutosave::default();
+    // `--record`: begun here, fed after every frame, finished at the end.
+    let mut recorder = match &args.record {
+        Some(path) => {
+            let settings = mimic_record::Settings {
+                tracks: args.record_tracks,
+                ..mimic_record::Settings::default()
+            };
+            Some(
+                mimic_record::Recorder::start(
+                    std::path::Path::new(path),
+                    &settings,
+                    &machine.framebuffer(),
+                )
+                .map_err(|e| format!("--record: {e}"))?,
+            )
+        }
+        None => None,
+    };
+    let mut chunk = Vec::new();
     while frames < args.frames {
         if frames >= args.type_at {
             if let Some(text) = to_type.take() {
@@ -772,12 +841,24 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
             }
         }
         let stop = machine.run_frame(&mut dbg);
-        if args.wav.is_some() {
-            format = Some(machine.audio(&mut audio));
+        if args.wav.is_some() || recorder.is_some() {
+            chunk.clear();
+            let f = machine.audio(&mut chunk);
+            format = Some(f);
+            if args.wav.is_some() {
+                audio.extend_from_slice(&chunk);
+            }
+            if let Some(r) = &mut recorder {
+                r.audio(&chunk, f).map_err(|e| format!("--record: {e}"))?;
+            }
         }
         match stop {
             StopReason::FrameDone => {
                 frames += 1;
+                if let Some(r) = &mut recorder {
+                    r.frame(&machine.framebuffer())
+                        .map_err(|e| format!("--record: {e}"))?;
+                }
                 if args.cart_write {
                     cart_saved(cart_save.frame(machine.as_mut()), &args)?;
                 }
@@ -823,6 +904,11 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
     }
     if let (Some(path), Some(format)) = (&args.wav, format) {
         fs::write(path, wav(&audio, format)).map_err(|e| format!("cannot write {path}: {e}"))?;
+    }
+    if let Some(r) = recorder {
+        let path = r.path().display().to_string();
+        let s = r.finish().map_err(|e| format!("--record: {e}"))?;
+        eprintln!("recorded {path}: {:.1} s, {} frame(s)", s.seconds, s.frames);
     }
     if let Some(path) = &args.save_state {
         fs::write(path, machine.save_state()).map_err(|e| format!("cannot write {path}: {e}"))?;

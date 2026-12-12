@@ -119,6 +119,14 @@ usage: mimic-desktop [options]
                         sheets); default: the cartridge's own from
                         ~/.mimic/overlays/<machine>/<cartridge name>.png
   --autostart           load and run the disk (C64) or tape (Spectrum) after boot
+  --record FILE         record a video from the start: H.264 and AAC in an
+                        .mp4 or .mkv file (sound only: .m4a, .mka), a picture
+                        every emulated frame whatever the speed, always the
+                        raw picture (no monitor effects); Ctrl+E or
+                        the footer's record button finishes it and starts
+                        the next ones (~/.mimic/recordings/<machine>-NNN.mp4).
+                        Needs the mimicrec library (tools/build-mimicrec.sh)
+  --record-tracks WHAT  what recordings hold: av (default), video or audio
   --rom-dir DIR         ROM folder (default: settings.roms of profiles.yaml,
                         then $EMU_ROM_DIR, then ~/.mimic/roms)
   --rom ROLE=FILE       a single ROM image for a role (repeatable)
@@ -232,7 +240,8 @@ database or the debugger) appear as OFF/ON switches.
 Ctrl+Space shows or hides the status footer: a speed slider (click a step
 or drag the knob: -4x (a quarter) to 10x real time, then warp: as fast
 as this computer can; sound is muted off 1x), a snapshot button (saves the picture as <machine>-NNN.png in
-settings.snapshots of profiles.yaml, else the working folder), emulated time since power-on (m:ss.t) and frame count, mouse
+settings.snapshots of profiles.yaml, else the working folder), a record button (Ctrl+E: starts a video
+recording into ~/.mimic/recordings/<machine>-NNN.mp4 and finishes it; see --record), emulated time since power-on (m:ss.t) and frame count, mouse
 pointer position in frame pixels, joystick directions and drive
 activity/errors.
 With --option port1=mouse1351 (or paddles, driving, also port2) a click into the
@@ -253,6 +262,10 @@ struct Args {
     config: MachineConfig,
     rom_dir: Option<PathBuf>,
     prg: Option<String>,
+    /// `--record FILE`: record from the start; `--record-tracks`: what
+    /// the record button and Ctrl+E record.
+    record: Option<String>,
+    record_tracks: mimic_record::Tracks,
     disk: Vec<String>,
     /// `--sd`, `--usb`: block media (Ultimate 64 Elite II).
     sd: Option<String>,
@@ -312,6 +325,8 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
         config: MachineConfig::default(),
         rom_dir: None,
         prg: None,
+        record: None,
+        record_tracks: mimic_record::Tracks::Both,
         disk: Vec::new(),
         sd: None,
         usb: Vec::new(),
@@ -358,6 +373,12 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
                     mimic_core::frame::VideoStandard::from_arg(&value("--videoformat")?)?;
             }
             "--prg" => a.prg = Some(value("--prg")?),
+            "--record" => a.record = Some(value("--record")?),
+            "--record-tracks" => {
+                let v = value("--record-tracks")?;
+                a.record_tracks = mimic_record::Tracks::parse(&v)
+                    .ok_or_else(|| format!("bad --record-tracks '{v}' (av, video, audio)"))?;
+            }
             "--disk" => a.disk.push(value("--disk")?),
             "--sd" => a.sd = Some(value("--sd")?),
             "--usb" => a.usb.push(value("--usb")?),
@@ -851,6 +872,10 @@ struct App {
     speed_slider: Option<footer::Slider>,
     /// The footer's snapshot button, while the footer is shown.
     snapshot_button: Option<footer::Button>,
+    /// The footer's record button, likewise.
+    record_button: Option<footer::Button>,
+    /// The E of a Ctrl+E is down; its release is not sent either.
+    swallow_e: bool,
     footer_top: f64,
     /// The slider's knob is being dragged.
     speed_drag: bool,
@@ -1144,6 +1169,14 @@ impl App {
     /// Is the pointer over the footer's snapshot button?
     fn over_snapshot(&self) -> bool {
         match (self.cursor, self.snapshot_button) {
+            (Some((x, y)), Some(b)) => self.footer_on && y >= self.footer_top && b.contains(x),
+            _ => false,
+        }
+    }
+
+    /// Is the pointer over the footer's record button?
+    fn over_record(&self) -> bool {
+        match (self.cursor, self.record_button) {
             (Some((x, y)), Some(b)) => self.footer_on && y >= self.footer_top && b.contains(x),
             _ => false,
         }
@@ -1553,15 +1586,23 @@ impl App {
                 .map(|f| f.clone())
                 .unwrap_or_default();
             let speed = usize::from(self.shared.speed.load(Ordering::Relaxed));
-            let (rgba, slider, button) =
-                footer::render(&footer::segments(&info, mouse), speed, width, size);
+            let recording = self.shared.recording.load(Ordering::Relaxed);
+            let (rgba, slider, button, record) = footer::render(
+                &footer::segments(&info, mouse),
+                speed,
+                recording,
+                width,
+                size,
+            );
             strip.extend_from_slice(&rgba);
             rows += row;
             self.speed_slider = Some(slider);
             self.snapshot_button = Some(button);
+            self.record_button = Some(record);
         } else {
             self.speed_slider = None;
             self.snapshot_button = None;
+            self.record_button = None;
             self.speed_drag = false;
         }
         if let Some(r) = &self.render {
@@ -1772,6 +1813,16 @@ impl ApplicationHandler for App {
                     self.shared.snapshot.store(true, Ordering::Relaxed);
                 }
             }
+            // The footer's record button: start or finish a recording.
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } if !self.mouse_captured && !self.speed_drag && self.over_record() => {
+                if state == ElementState::Pressed {
+                    self.shared.record.store(true, Ordering::Relaxed);
+                }
+            }
             // The footer's speed slider: click a step or drag the knob.
             WindowEvent::MouseInput {
                 state,
@@ -1952,6 +2003,21 @@ impl ApplicationHandler for App {
                         self.swallow_v = true;
                     } else {
                         self.swallow_v = false;
+                    }
+                    return;
+                }
+                // Ctrl+E starts a video recording or finishes the running
+                // one.
+                if event.physical_key == PhysicalKey::Code(KeyCode::KeyE)
+                    && (self.ctrl || self.swallow_e)
+                {
+                    if event.state == ElementState::Pressed {
+                        if !event.repeat {
+                            self.shared.record.store(true, Ordering::Relaxed);
+                        }
+                        self.swallow_e = true;
+                    } else {
+                        self.swallow_e = false;
                     }
                     return;
                 }
@@ -2265,6 +2331,15 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
         .warp_load
         .store(!args.no_warp_load, Ordering::Relaxed);
     shared.cart_write.store(args.cart_write, Ordering::Relaxed);
+    if let Ok(mut r) = shared.record_request.lock() {
+        *r = emu::RecordRequest {
+            path: args.record.clone(),
+            tracks: args.record_tracks,
+        };
+    }
+    shared
+        .record
+        .store(args.record.is_some(), Ordering::Relaxed);
     if let Some(speed) = args.speed {
         shared
             .speed
@@ -2475,6 +2550,8 @@ fn run() -> Result<(), String> {
         mouse_sum: (0, 0),
         speed_slider: None,
         snapshot_button: None,
+        record_button: None,
+        swallow_e: false,
         footer_top: 0.0,
         speed_drag: false,
         running: Some(st.running),

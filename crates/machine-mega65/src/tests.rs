@@ -310,6 +310,40 @@ fn enhanced_dma_with_megabyte_options_and_hold_reaches_the_io_area() {
 }
 
 #[test]
+fn f018b_lists_take_their_directions_from_the_command() {
+    let mut m = stub();
+    m.board.chip[0x900..0x904].copy_from_slice(&[1, 2, 3, 4]);
+    // $0B: F018B. Command $20: the destination counts down, so the four
+    // bytes at $0900 arrive mirrored below $0A03.
+    dma_job(
+        &mut m,
+        &[
+            0x0b, 0x00, 0x20, 0x04, 0x00, 0x00, 0x09, 0x00, 0x03, 0x0a, 0x00, 0x00, 0x00, 0x00,
+        ],
+        0xd705,
+    );
+    assert_eq!(m.board.chip[0xa00..0xa04], [4, 3, 2, 1]);
+    // Command $10: the source counts down. Bank bit 6 means nothing here.
+    dma_job(
+        &mut m,
+        &[
+            0x0b, 0x00, 0x10, 0x04, 0x00, 0x03, 0x09, 0x00, 0x00, 0x0b, 0x40, 0x00, 0x00, 0x00,
+        ],
+        0xd705,
+    );
+    assert_eq!(m.board.chip[0xb00..0xb04], [4, 3, 2, 1]);
+    // An F018 list: bank bit 6 of the destination.
+    dma_job(
+        &mut m,
+        &[
+            0x00, 0x04, 0x00, 0x00, 0x09, 0x00, 0x03, 0x0c, 0x40, 0x00, 0x00,
+        ],
+        0xd700,
+    );
+    assert_eq!(m.board.chip[0xc00..0xc04], [4, 3, 2, 1]);
+}
+
+#[test]
 fn inline_dma_runs_the_list_after_the_instruction() {
     // A program at $2000: STA $D707, an inline FILL of 10 bytes with $AA
     // at $3000, then INC $D020.
@@ -845,6 +879,23 @@ fn the_math_unit_multiplies_and_divides() {
     // 32.32 fixed point: q × 7 falls just short of 100000.
     assert_eq!(((u128::from(q) * 7) >> 32) as u64, 99_999);
     assert_eq!(b.read(cpu(0xd70f)) & 0xc0, 0, "never busy");
+}
+
+#[test]
+fn framecount_goes_up_once_a_field() {
+    let mut m = video();
+    frames(&mut m, 1);
+    let start = m.board.peek(cpu(0xd7fa));
+    frames(&mut m, 3);
+    assert_eq!(m.board.peek(cpu(0xd7fa)), start.wrapping_add(3));
+    // Writes do not change it.
+    m.board.write(cpu(0xd7fa), 0x80);
+    assert_eq!(m.board.peek(cpu(0xd7fa)), start.wrapping_add(3));
+    // The savestate keeps it.
+    let state = m.save_state();
+    frames(&mut m, 2);
+    m.load_state(&state).unwrap();
+    assert_eq!(m.board.peek(cpu(0xd7fa)), start.wrapping_add(3));
 }
 
 /// An image in memory (the frontends' backends live outside the machine).

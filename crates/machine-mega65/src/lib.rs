@@ -359,6 +359,7 @@ impl Mega65 {
             if self.raster == LINES {
                 self.raster = 0;
                 self.fields += 1;
+                self.board.frame_end();
                 self.board.cia1.tod_tick();
                 self.board.cia2.tod_tick();
                 self.board.storage.update_activity();

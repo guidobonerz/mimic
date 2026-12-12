@@ -93,6 +93,7 @@ machine-sim6502 = { path = "crates/machine-sim6502" }
 mimic-machines = { path = "crates/mimic-machines" }
 mimic-debug = { path = "crates/mimic-debug" }
 mimic-preview = { path = "crates/mimic-preview" }
+mimic-record = { path = "crates/mimic-record" }
 mimic-desktop = { path = "crates/mimic-desktop" }
 mimic-web = { path = "crates/mimic-web" }
 mimic-headless = { path = "crates/mimic-headless" }
@@ -119,6 +120,7 @@ qoi = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Real-hardware media backends (optional features of media-backends).
 libloading = "0.8"
+cc = "1"
 serialport = { version = "4", default-features = false }
 # Phonograph (Logophor 16): MP3 and AAC decoders, MPL-2.0.
 symphonia-core = "0.5.5"

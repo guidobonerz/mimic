@@ -15,8 +15,10 @@
 //! command's high byte before the modulo. Command bits 0–1 the operation
 //! (copy, mix, swap, fill), 2 chain, 3 yield; high byte bits 8–9 and 10–11
 //! the source's and destination's addressing (linear, modulo, hold, XY).
-//! Bank and flags: bits 0–3 the bank, 4 hold, 5 modulo, 6 decrement, 7 I/O
-//! visible at `$D000`–`$DFFF`. Fill takes the source's low byte as the
+//! Bank and flags: bits 0–3 the bank, 4 hold, 5 modulo, 6 decrement (F018
+//! lists; an F018B list has the directions in the command: bit 4 the
+//! source, bit 5 the destination counts down), 7 I/O visible at
+//! `$D000`–`$DFFF`. Fill takes the source's low byte as the
 //! value. An enhanced job begins with option tokens up to `$00`: `$06`/`$07`
 //! transparency off/on, `$0A`/`$0B` the F018/F018B format, `$80`/`$81` the
 //! source/destination megabyte, `$82`–`$85` the source/destination step
@@ -31,7 +33,8 @@
 //! addressing, line drawing and texture options, audio DMA.
 //!
 //! Sources: the MEGA65 user guide, `appendix-dmagic.tex`; the `@IO`
-//! register descriptions of `gs4510.vhdl` (`$D700`–`$D70E`). The
+//! register descriptions of `gs4510.vhdl` (`$D700`–`$D70E`) and, for the
+//! fact where an F018B list keeps its directions, its list decoding. The
 //! implementation is this project's own.
 
 use cpu_45gs02::{Map, ADDR_MASK};
@@ -113,13 +116,13 @@ struct End {
 }
 
 impl End {
-    fn new(addr16: u16, bank: u8, mb: u8, step: u32, mode: u8) -> Self {
+    fn new(addr16: u16, bank: u8, mb: u8, step: u32, mode: u8, down: bool) -> Self {
         let a = (u32::from(bank & 0x0f) << 16) | u32::from(addr16);
         Self {
             pos: u64::from(a) << 8,
             mb: u32::from(mb),
             hold: bank & 0x10 != 0 || mode == 2,
-            down: bank & 0x40 != 0,
+            down,
             io: bank & 0x80 != 0,
             step,
         }
@@ -220,8 +223,22 @@ pub fn run(b: &mut Board, trigger: Trigger, map: &Map, pc: &mut u16) -> u32 {
             u32::from(count)
         };
         let op = cmd_lo & 3;
-        let mut s = End::new(s16, s_bank, opts.src_mb, opts.src_step, cmd_hi & 3);
-        let mut d = End::new(d16, d_bank, opts.dst_mb, opts.dst_step, cmd_hi >> 2 & 3);
+        // The direction: an F018B list has it in the command (bit 4 the
+        // source, bit 5 the destination), an F018 list in the bank bytes.
+        let (s_down, d_down) = if opts.f018b {
+            (cmd_lo & 0x10 != 0, cmd_lo & 0x20 != 0)
+        } else {
+            (s_bank & 0x40 != 0, d_bank & 0x40 != 0)
+        };
+        let mut s = End::new(s16, s_bank, opts.src_mb, opts.src_step, cmd_hi & 3, s_down);
+        let mut d = End::new(
+            d16,
+            d_bank,
+            opts.dst_mb,
+            opts.dst_step,
+            cmd_hi >> 2 & 3,
+            d_down,
+        );
         let fill = s16 as u8;
         for _ in 0..n {
             let da = d.addr(b, no_wrap);

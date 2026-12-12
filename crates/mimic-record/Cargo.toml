@@ -1,0 +1,28 @@
+[package]
+name = "mimic-record"
+description = "Recording a machine's picture and sound into a video file (H.264/AAC through the mimicrec library)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Not the workspace's `forbid`: the encoder is a C library (FFmpeg behind
+# shim/mimicrec.c) loaded at run time; src/ffi.rs is the only file with
+# unsafe code.
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+default = []
+# Link the mimicrec shim and a static FFmpeg build (MIMIC_FFMPEG_PREFIX)
+# straight into the program instead of loading mimicrec.dll at run time:
+# what the release builds do (see build.rs). The program is then GPL
+# (FFmpeg with x264).
+static = []
+
+[dependencies]
+mimic-core.workspace = true
+video-crt.workspace = true
+libloading.workspace = true
+
+[build-dependencies]
+cc.workspace = true

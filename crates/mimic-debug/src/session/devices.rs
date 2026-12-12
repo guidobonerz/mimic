@@ -20,7 +20,7 @@ pub(super) struct Recording {
 }
 
 impl Session {
-    fn host(&self) -> Result<&dyn host::HostServices, String> {
+    pub(super) fn host(&self) -> Result<&dyn host::HostServices, String> {
         self.host
             .as_deref()
             .ok_or_else(|| "this frontend offers no device or media services".to_string())

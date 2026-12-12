@@ -1189,7 +1189,7 @@ fn typed_text() {
     )
     .unwrap();
     let mut c = Client::connect(&server);
-    assert_eq!(c.recv()["version"], 13);
+    assert_eq!(c.recv()["version"], 14);
     let caps = c.ok(json!({"cmd": "capabilities"}));
     assert_eq!(caps["type"], true);
     for cmd in ["type", "type_cancel"] {
@@ -1229,4 +1229,144 @@ fn typed_text() {
     assert_eq!(c.ok(json!({"cmd": "type"}))["pending"], 0);
     let bad = c.call(json!({"cmd": "type", "text": 5}));
     assert_eq!(bad["ok"], false);
+}
+
+/// A frontend that records: it keeps what `capture_start` asked for.
+#[derive(Default)]
+struct CaptureHost {
+    running: std::sync::Mutex<Option<mimic_debug::host::CaptureInfo>>,
+}
+
+impl mimic_debug::host::HostServices for CaptureHost {
+    fn device_names(&self, _kind: mimic_core::port::PortKind) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    fn create_device(
+        &self,
+        _name: &str,
+        _kind: mimic_core::port::PortKind,
+    ) -> Option<Box<dyn mimic_core::port::PortDevice>> {
+        None
+    }
+
+    fn open_media(&self, path: &str) -> Result<mimic_core::media::Media, String> {
+        Err(format!("{path}: no media here"))
+    }
+
+    fn capture_start(
+        &self,
+        request: &mimic_debug::host::CaptureRequest,
+        frame: &mimic_core::FrameRef<'_>,
+    ) -> Result<mimic_debug::host::CaptureInfo, String> {
+        assert!(frame.width > 0, "the machine's picture comes along");
+        let mut running = self.running.lock().unwrap();
+        if running.is_some() {
+            return Err("a recording is already running".into());
+        }
+        let info = mimic_debug::host::CaptureInfo {
+            active: true,
+            path: request.path.clone().unwrap_or_else(|| "c64-001.mp4".into()),
+            tracks: request.tracks.clone().unwrap_or_else(|| "av".into()),
+            frames: 0,
+            seconds: 0.0,
+        };
+        *running = Some(info.clone());
+        Ok(info)
+    }
+
+    fn capture_stop(&self) -> Result<mimic_debug::host::CaptureInfo, String> {
+        let mut info = self
+            .running
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or("no recording is running")?;
+        info.active = false;
+        info.frames = 50;
+        info.seconds = 1.0;
+        Ok(info)
+    }
+
+    fn capture_status(&self) -> Option<mimic_debug::host::CaptureInfo> {
+        self.running.lock().unwrap().clone()
+    }
+}
+
+/// Protocol 14: video capture by the frontend.
+#[test]
+fn capture_commands_reach_the_frontend() {
+    let mut config = MachineConfig::default();
+    config.options.insert("roms".into(), "stub".into());
+    let start = |host: Box<dyn mimic_debug::host::HostServices>| {
+        let mut session = Session::new(
+            mimic_machines::registry().create("c64", &config).unwrap(),
+            "c64",
+        );
+        session.set_host(host);
+        DebugServer::start(
+            session,
+            ServerConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                vice: None,
+                run: false,
+                realtime: false,
+            },
+        )
+        .unwrap()
+    };
+
+    let server = start(Box::<CaptureHost>::default());
+    let mut c = Client::connect(&server);
+    assert_eq!(c.recv()["version"], 14);
+    let caps = c.ok(json!({"cmd": "capabilities"}));
+    for cmd in ["capture_start", "capture_stop", "capture_status"] {
+        assert!(
+            caps["commands"].as_array().unwrap().contains(&json!(cmd)),
+            "{cmd}"
+        );
+    }
+    assert_eq!(
+        c.ok(json!({"cmd": "capture_status"})),
+        json!({"active": false})
+    );
+    // Everything is optional; the frontend names the file.
+    let r = c.ok(json!({"cmd": "capture_start"}));
+    assert_eq!(
+        r,
+        json!({"active": true, "path": "c64-001.mp4", "tracks": "av", "frames": 0, "seconds": 0.0})
+    );
+    assert_eq!(c.ok(json!({"cmd": "capture_status"}))["active"], true);
+    let again = c.call(json!({"cmd": "capture_start"}));
+    assert_eq!(again["ok"], false);
+    let r = c.ok(json!({"cmd": "capture_stop"}));
+    assert_eq!(r["active"], false);
+    assert_eq!(r["frames"], 50);
+    assert_eq!(r["seconds"], 1.0);
+    // What the client asks for arrives.
+    let r = c.ok(json!({
+        "cmd": "capture_start", "path": "clip.mkv", "tracks": "audio", "scale": 3
+    }));
+    assert_eq!(r["path"], "clip.mkv");
+    assert_eq!(r["tracks"], "audio");
+    c.ok(json!({"cmd": "capture_stop"}));
+    let none = c.call(json!({"cmd": "capture_stop"}));
+    assert_eq!(none["ok"], false);
+    let bad = c.call(json!({"cmd": "capture_start", "scale": "big"}));
+    assert_eq!(bad["ok"], false);
+
+    // A frontend without a recorder says so.
+    let server = start(Box::new(TestHost));
+    let mut c = Client::connect(&server);
+    c.recv();
+    let r = c.call(json!({"cmd": "capture_start"}));
+    assert_eq!(r["ok"], false);
+    assert!(
+        r["error"].as_str().unwrap().contains("cannot record"),
+        "{r}"
+    );
+    assert_eq!(
+        c.ok(json!({"cmd": "capture_status"})),
+        json!({"active": false})
+    );
 }
