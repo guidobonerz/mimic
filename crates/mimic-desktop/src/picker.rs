@@ -79,6 +79,8 @@ impl Picker {
                 output: OutputType::Rgb,
                 field: FieldParity::Progressive,
             },
+            vectors: None,
+            overlay: None,
         }
     }
 

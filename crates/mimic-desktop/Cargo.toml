@@ -21,7 +21,7 @@ mimic-machines.workspace = true
 mimic-debug.workspace = true
 mimic-preview.workspace = true
 mimic-record.workspace = true
-video-crt.workspace = true
+video-crt = { workspace = true, features = ["gpu"] }
 mimic-input.workspace = true
 mimic-profile.workspace = true
 mimic-cheats.workspace = true

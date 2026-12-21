@@ -554,26 +554,24 @@ impl WebEmu {
     /// The overlay among the uploaded files for `machine` with the
     /// cartridge `cart` (`None`: the built-in game): a PNG named like the
     /// cartridge (`Scramble.vec` → `scramble.png`) or like the built-in
-    /// game (`minestorm.png`), case does not matter.
+    /// game (`minestorm.png`), compared as `media_backends::overlays::pick`
+    /// does (case, tags and punctuation do not matter).
     fn auto_overlay(
         &self,
         machine: &str,
         cart: Option<&str>,
     ) -> Option<video_crt::overlay::Overlay> {
-        let stem = |p: &str| {
-            std::path::Path::new(p)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_lowercase())
-        };
         let want = match cart {
-            Some(c) => stem(c)?,
+            Some(c) => c.to_string(),
             None => media_backends::overlays::builtin(machine)?.to_string(),
         };
-        self.files
+        let pngs: Vec<(&String, &Vec<u8>)> = self
+            .files
             .iter()
             .filter(|(p, _)| p.to_lowercase().ends_with(".png"))
-            .find(|(p, _)| stem(p).as_deref() == Some(want.as_str()))
-            .and_then(|(_, d)| video_crt::overlay::Overlay::from_png(d).ok())
+            .collect();
+        let i = media_backends::overlays::pick(&want, pngs.iter().map(|(p, _)| p.as_str()))?;
+        video_crt::overlay::Overlay::from_png(pngs[i].1).ok()
     }
 
     /// A slot's medium changed: a cartridge's overlay follows it.
@@ -672,12 +670,16 @@ impl Running {
         // A vector display through the profile's phosphor: the beam
         // segments with their afterglow, at the picture's size.
         let glow = match (&self.crt, m.vectors()) {
-            (Some(p), Some(v)) if p.phosphor_ms > 0.0 => Some(
-                self.vectors
-                    .process(&v, frame.width, frame.height, p.phosphor_ms)
-                    .2
-                    .to_vec(),
-            ),
+            (Some(p), Some(v))
+                if p.phosphor_ms > 0.0 || p.vector_color != video_crt::VectorColor::Phosphor =>
+            {
+                Some(
+                    self.vectors
+                        .process(&v, frame.width, frame.height, p.phosphor_ms, p.vector_color)
+                        .2
+                        .to_vec(),
+                )
+            }
             _ => None,
         };
         // The overlay in front of the screen, before the CRT stage.

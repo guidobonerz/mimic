@@ -25,7 +25,6 @@ use mimic_input::{HostEvent, JoyKeys, Mapper};
 use mimic_preview::overlay::{OverlaySet, BEAM, GRID};
 use mimic_preview::server::FrameTap;
 use video_crt::field::FieldStage;
-use video_crt::phosphor::VectorPhosphor;
 
 /// The overlay in front of the screen (the Vectrex's sheets): the user's
 /// picture for the cartridge in the port, found again when the cartridge
@@ -33,14 +32,14 @@ use video_crt::phosphor::VectorPhosphor;
 #[derive(Default)]
 pub struct OverlayChoice {
     pub fixed: bool,
-    pub current: Option<video_crt::overlay::Overlay>,
+    pub current: Option<Arc<video_crt::overlay::Overlay>>,
 }
 
 impl OverlayChoice {
     /// The overlay for `machine` with the cartridge `cart` (`None`: none in
     /// the port) from the overlay folder; `None` when there is none or it
     /// does not load (reported).
-    pub fn find(machine: &str, cart: Option<&str>) -> Option<video_crt::overlay::Overlay> {
+    pub fn find(machine: &str, cart: Option<&str>) -> Option<Arc<video_crt::overlay::Overlay>> {
         let path = media_backends::overlays::find(machine, cart)?;
         match std::fs::read(&path)
             .map_err(|e| e.to_string())
@@ -48,7 +47,7 @@ impl OverlayChoice {
         {
             Ok(o) => {
                 eprintln!("overlay {}", path.display());
-                Some(o)
+                Some(Arc::new(o))
             }
             Err(e) => {
                 eprintln!("overlay {}: {e}", path.display());
@@ -56,15 +55,6 @@ impl OverlayChoice {
             }
         }
     }
-}
-
-/// The phosphor stage of a vector display (the Vectrex) and the decay time
-/// of the monitor profile shown (`phosphor_ms`; 0: the machine's own
-/// picture).
-#[derive(Default)]
-pub struct VectorStage {
-    pub stage: VectorPhosphor,
-    pub tau_ms: f32,
 }
 
 use std::collections::BTreeMap;
@@ -79,6 +69,12 @@ pub struct Frame {
     /// The machine's luma and chroma, for colours RGB cannot hold.
     pub luma_chroma: Option<Vec<mimic_core::frame::LumaChroma>>,
     pub signal: SignalInfo,
+    /// A vector display's beam segments, drawn on the GPU in place of
+    /// `rgba` (the machine's own picture, kept for snapshots).
+    pub vectors: Option<mimic_core::VectorBuf>,
+    /// The overlay in front of `vectors` (with `rgba` alone it is already
+    /// laid over the pixels).
+    pub overlay: Option<Arc<video_crt::overlay::Overlay>>,
 }
 
 /// State shared between the threads.
@@ -94,8 +90,6 @@ pub struct Shared {
     pub frame_ready: Condvar,
     /// Interlace weaving for [`Shared::frames`].
     pub fields: Mutex<FieldStage>,
-    /// The phosphor of vector displays for [`Shared::frames`].
-    pub vectors: Mutex<VectorStage>,
     /// The overlay in front of the screen for [`Shared::frames`].
     pub overlay: Mutex<OverlayChoice>,
     /// Stereo frames (left, right) at 48 kHz; mono machines fill both.
@@ -204,10 +198,16 @@ pub struct Shared {
     /// Which host keys play the joystick (index into `JoyKeys::ALL`); set by
     /// the window's panel, applied to the mapper by the emulation thread.
     pub joy_keys: AtomicU8,
-    /// The port the joysticks play (0-based), and how many joystick ports
-    /// the machine has (the panel offers the switch from two on).
+    /// The joystick port the joysticks play (0-based position among the
+    /// machine's joystick ports; 0xff: a port that is none of them), how
+    /// many joystick ports the machine has (the panel offers the switch
+    /// from two on) and their port ids, which need not be consecutive.
     pub joy_port: AtomicU8,
     pub joy_ports: AtomicU8,
+    /// The machine draws with a beam (the Vectrex): the panel offers the
+    /// line colour and the afterglow.
+    pub vector_display: AtomicBool,
+    pub joy_port_ids: [AtomicU8; 4],
     /// Set by the window's PAUSE button: stop the machine, or let it run
     /// again. Goes through the debug session like the debugger's `pause`
     /// and `resume`, so attached debuggers see the stop.
@@ -289,7 +289,6 @@ impl Shared {
             frames: Mutex::default(),
             frame_ready: Condvar::new(),
             fields: Mutex::default(),
-            vectors: Mutex::default(),
             overlay: Mutex::default(),
             audio: Mutex::default(),
             audio_live: AtomicBool::new(false),
@@ -338,6 +337,8 @@ impl Shared {
             joy_keys: AtomicU8::new(0),
             joy_port: AtomicU8::new(0),
             joy_ports: AtomicU8::new(0),
+            vector_display: AtomicBool::new(false),
+            joy_port_ids: std::array::from_fn(|_| AtomicU8::new(0)),
             pause_toggle: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             speed: AtomicU8::new(crate::footer::NORMAL_SPEED as u8),
@@ -835,31 +836,17 @@ fn next_screen(m: &dyn Machine, current: ScreenId) -> ScreenId {
     screens[(i + 1) % screens.len()].id
 }
 
-fn to_frame(
-    m: &dyn Machine,
-    screen: ScreenId,
-    fields: &mut FieldStage,
-    vectors: &mut VectorStage,
-) -> Frame {
+fn to_frame(m: &dyn Machine, screen: ScreenId, fields: &mut FieldStage) -> Frame {
     let Some(f) = m.screen(screen) else {
-        return to_frame(m, ScreenId::MAIN, fields, vectors);
+        return to_frame(m, ScreenId::MAIN, fields);
     };
-    // A vector display through the profile's phosphor: the beam segments
-    // with their afterglow, at the size of the machine's own picture.
-    if let (true, Some(v)) = (
-        screen == ScreenId::MAIN && vectors.tau_ms > 0.0,
-        m.vectors(),
-    ) {
-        let tau = vectors.tau_ms;
-        let (width, height, px) = vectors.stage.process(&v, f.width, f.height, tau);
-        return Frame {
-            width,
-            height,
-            rgba: px.iter().flat_map(|c| [c.r, c.g, c.b, 255]).collect(),
-            luma_chroma: None,
-            signal: f.signal,
-        };
-    }
+    // A vector display: the beam segments for the render thread, which
+    // draws them on the GPU with the profile's afterglow and line colour
+    // (`video_crt::beam`); the machine's own picture stays in `rgba`.
+    let beam = m
+        .vectors()
+        .filter(|_| screen == ScreenId::MAIN)
+        .map(|v| mimic_core::VectorBuf::from_frame(&v));
     // Interlaced fields (Amiga LACE) are woven into full frames; the
     // field parity stays in the signal, so the aspect counts one row per
     // line.
@@ -871,6 +858,8 @@ fn to_frame(
             rgba,
             luma_chroma: None,
             signal: f.signal,
+            vectors: None,
+            overlay: None,
         };
     }
     let mut rgba = Vec::with_capacity(f.width as usize * f.height as usize * 4);
@@ -886,6 +875,8 @@ fn to_frame(
         rgba,
         luma_chroma: f.luma_chroma.map(<[_]>::to_vec),
         signal: f.signal,
+        vectors: beam,
+        overlay: None,
     }
 }
 
@@ -1056,6 +1047,9 @@ pub fn spawn(
         let mut tracker = Tracker::default();
         let (mut min_fill, mut max_fill, mut frames) = (usize::MAX, 0, 0u32);
         shared.can_type.store(session.can_type(), Ordering::Relaxed);
+        shared
+            .vector_display
+            .store(session.machine().vectors().is_some(), Ordering::Relaxed);
         let mut cart_save = media_backends::image::CartAutosave::default();
         while !shared.quit.load(Ordering::Relaxed) {
             // The frame's length as the picture's timing gives it now: a
@@ -1274,12 +1268,16 @@ pub fn spawn(
                 .get(usize::from(shared.joy_keys.load(Ordering::Relaxed)))
                 .copied()
                 .unwrap_or(JoyKeys::Off);
-            let port = shared.joy_port.load(Ordering::Relaxed);
-            if mapper.joy_port().is_some_and(|p| p != port) {
-                let now = session.machine().now();
-                for e in mapper.set_joy_port(port, now) {
-                    tracker.observe(&e);
-                    session.input(e);
+            // The switch's position is a joystick port, not a port id.
+            let pos = shared.joy_port.load(Ordering::Relaxed);
+            if pos < shared.joy_ports.load(Ordering::Relaxed) {
+                let port = shared.joy_port_ids[usize::from(pos)].load(Ordering::Relaxed);
+                if mapper.joy_port().is_some_and(|p| p != port) {
+                    let now = session.machine().now();
+                    for e in mapper.set_joy_port(port, now) {
+                        tracker.observe(&e);
+                        session.input(e);
+                    }
                 }
             }
             if wanted != mapper.joy_keys() {
@@ -1823,22 +1821,31 @@ fn draw_overlays(machine: &dyn Machine, ids: &[String], frame: &mut Frame) {
 }
 
 fn push_frame(shared: &Shared, machine: &dyn Machine, screen: ScreenId) {
-    let mut frame = match (shared.fields.lock(), shared.vectors.lock()) {
-        (Ok(mut fields), Ok(mut vectors)) => to_frame(machine, screen, &mut fields, &mut vectors),
+    let mut frame = match shared.fields.lock() {
+        Ok(mut fields) => to_frame(machine, screen, &mut fields),
         _ => return,
     };
     // The overlay sits in front of the main screen only.
     if machine.screen(screen).is_some() && screen == ScreenId::MAIN {
-        if let Ok(o) = shared.overlay.lock() {
-            if let Some(o) = &o.current {
-                o.apply_rgba(frame.width, frame.height, &mut frame.rgba);
-            }
-        }
         let ids = shared
             .overlays_on
             .lock()
             .map(|o| o.clone())
             .unwrap_or_default();
+        // The panel's overlays are drawn into the pixels: then the
+        // machine's own picture shows, not the GPU's beam.
+        if !ids.is_empty() {
+            frame.vectors = None;
+        }
+        if let Ok(o) = shared.overlay.lock() {
+            if let Some(o) = &o.current {
+                if frame.vectors.is_some() {
+                    frame.overlay = Some(Arc::clone(o));
+                } else {
+                    o.apply_rgba(frame.width, frame.height, &mut frame.rgba);
+                }
+            }
+        }
         if !ids.is_empty() {
             draw_overlays(machine, &ids, &mut frame);
         }
@@ -1890,9 +1897,8 @@ mod tests {
             m.run_frame(&mut hooks);
         }
         let mut fields = FieldStage::default();
-        let mut vectors = VectorStage::default();
-        let plain = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields, &mut vectors);
-        let mut drawn = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields, &mut vectors);
+        let plain = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields);
+        let mut drawn = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields);
         draw_overlays(m.as_ref(), &on, &mut drawn);
         let changed = plain
             .rgba
@@ -1914,7 +1920,7 @@ mod tests {
             "a sprite box"
         );
         // Nothing switched on: the picture stays as the machine made it.
-        let mut untouched = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields, &mut vectors);
+        let mut untouched = to_frame(m.as_ref(), ScreenId::MAIN, &mut fields);
         draw_overlays(m.as_ref(), &[], &mut untouched);
         assert!(untouched.rgba == plain.rgba);
     }

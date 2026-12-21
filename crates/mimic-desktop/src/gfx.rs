@@ -13,9 +13,19 @@
 //! The front glass (`Profile::glass`) mirrors a room picture: a small
 //! texture with a linear sampler, the built-in room until a camera's
 //! pictures replace it ([`Gfx::set_room`]).
+//!
+//! A vector display's frame (the Vectrex) carries its beam segments: they
+//! are drawn by `video_crt::beam` at the size of the picture rectangle,
+//! with the profile's afterglow (`phosphor_ms`), line colour
+//! (`vector_color`) and the overlay, and that picture is the CRT shader's
+//! source, 1:1. The machine's own 800 × 1000 raster is not used: scaled
+//! to a smaller window, its one-pixel lines broke up.
 
 use std::sync::Arc;
 
+use video_crt::beam::gpu::BeamRenderer;
+use video_crt::beam::BeamStage;
+use video_crt::overlay::Overlay;
 use video_crt::Profile;
 use winit::window::Window;
 
@@ -50,6 +60,14 @@ pub struct Gfx {
     side: Option<Picture>,
     /// The console panel at the left edge.
     left: Option<Picture>,
+    /// The beam stage for vector displays.
+    beam: BeamRenderer,
+    beam_stage: BeamStage,
+    /// The last vector frame and the size of the machine's own picture
+    /// (its coordinate space); `None`: the frame is pixels.
+    beam_frame: Option<(mimic_core::VectorBuf, (u32, u32))>,
+    /// The overlay the beam stage has.
+    beam_overlay: Option<Arc<Overlay>>,
 }
 
 /// Two render targets of the picture rectangle's size: the shader draws into
@@ -311,6 +329,7 @@ impl Gfx {
         let builtin = video_crt::glass::Room::builtin();
         let room = Self::room_texture(&device, builtin.width, builtin.height);
         Self::write_room(&queue, &room.0, builtin);
+        let beam = BeamRenderer::new(&device);
         Ok(Self {
             surface,
             device,
@@ -332,7 +351,25 @@ impl Gfx {
             footer: None,
             side: None,
             left: None,
+            beam,
+            beam_stage: BeamStage::new(),
+            beam_frame: None,
+            beam_overlay: None,
         })
+    }
+
+    /// Hand the beam stage the vector frame `v` of a machine whose own
+    /// picture is `picture` pixels (nothing when it is the frame drawn
+    /// already).
+    fn submit_beam(&mut self, v: &mimic_core::VectorBuf, picture: (u32, u32)) {
+        if let Some(b) = self.beam_stage.prepare(
+            &v.as_frame(),
+            picture,
+            self.profile.phosphor_ms,
+            self.profile.vector_color,
+        ) {
+            self.beam.submit(&self.device, &self.queue, b);
+        }
     }
 
     fn room_texture(
@@ -547,6 +584,42 @@ impl Gfx {
         if let Some(p) = self.profile.for_output(frame.signal.output) {
             self.set_profile(p);
         }
+        // A vector display: the beam stage draws its segments; the
+        // machine's own pixels are not needed.
+        match &frame.vectors {
+            Some(v) => {
+                let picture = (frame.width, frame.height);
+                self.submit_beam(v, picture);
+                let same = match (&self.beam_overlay, &frame.overlay) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    self.beam
+                        .set_overlay(&self.device, &self.queue, frame.overlay.as_deref());
+                    self.beam_overlay = frame.overlay.clone();
+                }
+                self.beam_frame = Some((v.clone(), picture));
+            }
+            None => {
+                if self.beam_frame.take().is_some() {
+                    self.beam.clear();
+                    self.beam_stage.reset();
+                }
+            }
+        }
+        let f = mimic_core::FrameRef {
+            width: frame.width,
+            height: frame.height,
+            pixels: mimic_core::frame::PixelData::Rgb(&[]),
+            luma_chroma: None,
+            signal: frame.signal,
+        };
+        self.out_size = video_crt::cpu::output_size(&f, &self.profile, scale_hint);
+        if self.beam_frame.is_some() {
+            return;
+        }
         // Signal stage on the CPU, CRT stage in the shader.
         let decoded = video_crt::signal::process_rgba(
             frame.width,
@@ -577,14 +650,6 @@ impl Gfx {
                 },
             );
         }
-        let f = mimic_core::FrameRef {
-            width: frame.width,
-            height: frame.height,
-            pixels: mimic_core::frame::PixelData::Rgb(&[]),
-            luma_chroma: None,
-            signal: frame.signal,
-        };
-        self.out_size = video_crt::cpu::output_size(&f, &self.profile, scale_hint);
     }
 
     /// The largest rectangle with the output's aspect ratio in the window.
@@ -610,7 +675,16 @@ impl Gfx {
         if profile.persistence <= 0.0 {
             self.history = None;
         }
+        let beam_changed = profile.phosphor_ms != self.profile.phosphor_ms
+            || profile.vector_color != self.profile.vector_color;
         self.profile = profile;
+        // Another colour or afterglow shows at once, also while paused:
+        // the last frame again, on a dark screen.
+        if let (true, Some((v, picture))) = (beam_changed, self.beam_frame.clone()) {
+            self.beam.clear();
+            self.beam_stage.reset();
+            self.submit_beam(&v, picture);
+        }
     }
 
     /// The persistence targets for a `w` × `h` picture, rebuilt (history
@@ -676,8 +750,15 @@ impl Gfx {
 
     /// The CRT shader's bind group: the frame, the params, `previous` and
     /// the glass's room.
-    fn crt_bind_group(&self, previous: &wgpu::TextureView) -> Option<wgpu::BindGroup> {
-        let (_, view, ..) = self.texture.as_ref()?;
+    fn crt_bind_group(
+        &self,
+        source: Option<&wgpu::TextureView>,
+        previous: &wgpu::TextureView,
+    ) -> Option<wgpu::BindGroup> {
+        let view = match source {
+            Some(v) => v,
+            None => &self.texture.as_ref()?.1,
+        };
         Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("crt"),
             layout: &self.layout,
@@ -725,8 +806,20 @@ impl Gfx {
         let Some((_, _, fw, fh)) = &self.texture else {
             return;
         };
-        let src = (*fw, *fh);
+        let mut src = (*fw, *fh);
         let (x, y, w, h) = self.viewport();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        // A vector display: the beam's picture at the rectangle's size.
+        let beam_view = match self.beam_frame {
+            Some(_) => self
+                .beam
+                .render(&self.device, &self.queue, &mut encoder, (w, h))
+                .map(|t| t.create_view(&Default::default())),
+            None => None,
+        };
+        if beam_view.is_some() {
+            src = (w, h);
+        }
         let persistent = self.profile.persistence > 0.0;
         if persistent {
             self.ensure_history(w, h);
@@ -738,7 +831,6 @@ impl Gfx {
         self.queue.write_buffer(&self.params, 0, &bytes);
 
         let view = target.texture.create_view(&Default::default());
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let history = self.history.as_ref().filter(|_| persistent);
         let direct = match history {
             Some(hist) => {
@@ -757,14 +849,16 @@ impl Gfx {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                if let Some(bind) = self.crt_bind_group(&hist.views[1 - current]) {
+                if let Some(bind) =
+                    self.crt_bind_group(beam_view.as_ref(), &hist.views[1 - current])
+                {
                     pass.set_pipeline(&self.pipeline);
                     pass.set_bind_group(0, &bind, &[]);
                     pass.draw(0..3, 0..1);
                 }
                 None
             }
-            None => self.crt_bind_group(&self.no_history),
+            None => self.crt_bind_group(beam_view.as_ref(), &self.no_history),
         };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

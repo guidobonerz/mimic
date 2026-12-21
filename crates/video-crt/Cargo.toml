@@ -13,6 +13,11 @@ mimic-core.workspace = true
 png.workspace = true
 serde.workspace = true
 toml.workspace = true
+wgpu = { workspace = true, optional = true }
+
+[features]
+# The beam stage's wgpu renderer (`beam::gpu`), for the desktop.
+gpu = ["dep:wgpu"]
 
 [dev-dependencies]
 naga = { version = "24", features = ["wgsl-in"] }

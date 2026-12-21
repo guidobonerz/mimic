@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod beam;
 pub mod cpu;
 pub mod field;
 pub mod glass;
@@ -22,7 +23,7 @@ pub mod profile;
 pub mod signal;
 
 pub use cpu::{render, render_size, Crt, Image};
-pub use profile::{Mask, Profile, Signal};
+pub use profile::{Mask, Profile, Signal, VectorColor};
 
 pub mod gpu {
     //! GPU path: the shader source and its uniform block.

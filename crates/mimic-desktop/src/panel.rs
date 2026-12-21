@@ -14,6 +14,7 @@
 //! the LEDs' colours, outlined so that a dark LED is seen too. They are
 //! not clickable.
 
+use mimic_core::port::{PortInfo, PortKind};
 use mimic_core::{ControlInfo, ControlKind, LightGroup};
 use noto_sans_mono_bitmap::{get_raster_width, FontWeight, RasterHeight};
 
@@ -38,16 +39,85 @@ pub fn pause_control(paused: bool) -> ControlInfo {
     ControlInfo::button(PAUSE, "PAUSE", paused)
 }
 
+/// The frontend's switches for a vector display (the Vectrex): the lines'
+/// colour (positions in the order of [`video_crt::VectorColor::ALL`]) and
+/// the phosphor's afterglow ([`video_crt::beam::AFTERGLOW`]).
+pub const LINE_COLOR: u16 = 0xfff9;
+pub const AFTERGLOW: u16 = 0xfff8;
+
+const LINE_COLORS: [&str; 7] = [
+    "PHOSPHOR",
+    "WHITE",
+    "YELLOW",
+    "AMBER",
+    "TURQUOISE",
+    "LIGHT BLUE",
+    "LIGHT GREEN",
+];
+
+/// The panel entry for the line colour `color`.
+pub fn line_color_control(color: video_crt::VectorColor) -> ControlInfo {
+    let pos = video_crt::VectorColor::ALL
+        .iter()
+        .position(|&c| c == color)
+        .unwrap_or(0);
+    ControlInfo::switch(LINE_COLOR, "LINE COLOR", &LINE_COLORS, pos as u8)
+}
+
+/// The panel entry for an afterglow of `ms` (the nearest setting).
+pub fn afterglow_control(ms: f32) -> ControlInfo {
+    ControlInfo::switch(
+        AFTERGLOW,
+        "AFTERGLOW",
+        &["OFF", "SHORT", "MEDIUM", "LONG"],
+        video_crt::beam::afterglow_index(ms) as u8,
+    )
+}
+
 /// The frontend's switch for the port the joysticks play (shown when the
 /// machine has more than one joystick port).
 pub const JOY_PORT: u16 = 0xfffe;
 
 const PORT_NAMES: [&str; 4] = ["1", "2", "3", "4"];
 
-/// The panel entry for joysticks in port `value` (0-based) of `ports`.
+/// The panel entry for joysticks in joystick port `value` (0-based, a
+/// position in [`joystick_port_ids`]) of `ports`.
 pub fn joy_port_control(ports: u8, value: u8) -> ControlInfo {
     let n = usize::from(ports).clamp(1, PORT_NAMES.len());
-    ControlInfo::switch(JOY_PORT, "JOY PORT", &PORT_NAMES[..n], value)
+    ControlInfo::switch(
+        JOY_PORT,
+        "JOY PORT",
+        &PORT_NAMES[..n],
+        value.min(n as u8 - 1),
+    )
+}
+
+/// The ids of the machine's joystick ports (not the user port, IEC …), in
+/// the order the JOY PORT switch and `--joyport` count them; at most four.
+/// The ids need not be consecutive: a C64 with a four-player adapter has
+/// 0, 1, 3 and 4, as id 2 is the user port itself.
+pub fn joystick_port_ids<'a>(ports: impl IntoIterator<Item = &'a PortInfo>) -> Vec<u8> {
+    ports
+        .into_iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                PortKind::CbmControl
+                    | PortKind::AtariJoy
+                    | PortKind::CpcJoy
+                    | PortKind::AmigaGameport
+                    | PortKind::ColecoControl
+                    | PortKind::NesControl
+                    | PortKind::SnesControl
+                    | PortKind::VectrexControl
+                    | PortKind::SegaJoy
+                    | PortKind::MegaDrivePad
+                    | PortKind::AppleGame
+            )
+        })
+        .map(|p| p.id.0)
+        .take(PORT_NAMES.len())
+        .collect()
 }
 
 /// The frontend's switch for the gamepad button that fires the joystick
@@ -413,6 +483,28 @@ pub fn render_side(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joystick_ports_keep_their_ids_across_the_user_port() {
+        use mimic_core::port::PortId;
+        let port = |id, kind, name| PortInfo {
+            id: PortId(id),
+            kind,
+            name,
+            connected: true,
+        };
+        // A C64 with a four-player adapter in the user port.
+        let ports = [
+            port(0, PortKind::CbmControl, "control port 1"),
+            port(1, PortKind::CbmControl, "control port 2"),
+            port(2, PortKind::CbmUserPort, "user port"),
+            port(3, PortKind::CbmControl, "joystick 3"),
+            port(4, PortKind::CbmControl, "joystick 4"),
+        ];
+        assert_eq!(joystick_port_ids(&ports), [0, 1, 3, 4]);
+        // Without the adapter: two ports, the switch has two positions.
+        assert_eq!(joystick_port_ids(&ports[..3]), [0, 1]);
+    }
 
     fn items(controls: &[ControlInfo]) -> Vec<Item> {
         controls.iter().map(Item::from).collect()

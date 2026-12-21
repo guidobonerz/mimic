@@ -55,6 +55,11 @@ usage: mimic-headless [options]
   --overlay FILE|auto   snapshots with a picture in front of the screen (PNG;
                         the Vectrex's sheets); auto: the cartridge's own from
                         ~/.mimic/overlays/<machine>/<cartridge name>.png
+  --vector-color NAME   vector displays with --crt: the lines' colour (phosphor,
+                        white, yellow, amber, turquoise, light-blue,
+                        light-green)
+  --afterglow SETTING   vector displays with --crt: off, short (6 ms), medium
+                        (25 ms), long (60 ms) or a time in ms
   --autostart           load and run the disk (C64) or tape (Spectrum) after boot
   --type TEXT           type TEXT on the machine's keyboard (\\n = RETURN,
                         \\\\ = \\); repeatable, the pieces follow each other
@@ -142,6 +147,9 @@ struct Args {
     type_at: u64,
     /// `--overlay FILE|auto|none`.
     overlay: Option<String>,
+    /// `--vector-color NAME` and `--afterglow SETTING` (checked when read).
+    vector_color: Option<String>,
+    afterglow: Option<String>,
     frames: u64,
     snapshot: Option<String>,
     snapshot_every: u64,
@@ -211,6 +219,25 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--cart" => args.cart = Some(value("--cart")?),
             "--cart-write" => args.cart_write = true,
             "--overlay" => args.overlay = Some(value("--overlay")?),
+            "--vector-color" => {
+                let v = value("--vector-color")?;
+                video_crt::VectorColor::parse(&v).ok_or_else(|| {
+                    format!(
+                        "--vector-color {v}: {}",
+                        video_crt::VectorColor::ALL
+                            .map(video_crt::VectorColor::name)
+                            .join(", ")
+                    )
+                })?;
+                args.vector_color = Some(v);
+            }
+            "--afterglow" => {
+                let v = value("--afterglow")?;
+                video_crt::beam::afterglow_ms(&v).ok_or_else(|| {
+                    format!("--afterglow {v}: off, short, medium, long or milliseconds")
+                })?;
+                args.afterglow = Some(v);
+            }
             "--type" => args.type_text.push_str(&unescape(&value("--type")?)),
             "--type-file" => {
                 let path = value("--type-file")?;
@@ -792,9 +819,21 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
     // A vector display through a profile with a phosphor decay: every
     // frame goes through the phosphor stage, so a snapshot shows the
     // afterglow of the ones before.
-    let decay = match &args.crt {
-        Some((name, _)) => load_profile(name)?.phosphor_ms,
-        None => 0.0,
+    let (decay, color) = match &args.crt {
+        Some((name, _)) => {
+            let p = load_profile(name)?;
+            (
+                args.afterglow
+                    .as_deref()
+                    .and_then(video_crt::beam::afterglow_ms)
+                    .unwrap_or(p.phosphor_ms),
+                args.vector_color
+                    .as_deref()
+                    .and_then(video_crt::VectorColor::parse)
+                    .unwrap_or(p.vector_color),
+            )
+        }
+        None => (0.0, video_crt::VectorColor::Phosphor),
     };
     let mut phosphor = video_crt::phosphor::VectorPhosphor::new();
     let overlay = load_overlay(&args)?;
@@ -862,10 +901,12 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
                 if args.cart_write {
                     cart_saved(cart_save.frame(machine.as_mut()), &args)?;
                 }
-                if decay > 0.0 && args.screen.is_none() {
+                if (decay > 0.0 || color != video_crt::VectorColor::Phosphor)
+                    && args.screen.is_none()
+                {
                     if let Some(v) = machine.vectors() {
                         let f = machine.framebuffer();
-                        let px = phosphor.process(&v, f.width, f.height, decay).2;
+                        let px = phosphor.process(&v, f.width, f.height, decay, color).2;
                         glow = Some(px.to_vec());
                     }
                 }

@@ -235,12 +235,23 @@ impl Filter {
             Filter::Crt { profile, scale } => {
                 let f = frame.as_frame_ref();
                 let glow = match &frame.vectors {
-                    Some(v) if profile.phosphor_ms > 0.0 => Some(
-                        phosphor
-                            .process(&v.as_frame(), f.width, f.height, profile.phosphor_ms)
-                            .2
-                            .to_vec(),
-                    ),
+                    Some(v)
+                        if profile.phosphor_ms > 0.0
+                            || profile.vector_color != video_crt::VectorColor::Phosphor =>
+                    {
+                        Some(
+                            phosphor
+                                .process(
+                                    &v.as_frame(),
+                                    f.width,
+                                    f.height,
+                                    profile.phosphor_ms,
+                                    profile.vector_color,
+                                )
+                                .2
+                                .to_vec(),
+                        )
+                    }
                     _ => None,
                 };
                 let f = match &glow {

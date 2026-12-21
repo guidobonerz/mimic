@@ -34,14 +34,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mimic_core::media::{MediaKind, SlotId};
-use mimic_core::port::PortKind;
 use mimic_core::registry::MachineConfig;
 use mimic_core::Machine;
 use mimic_debug::{DebugServer, ServerConfig};
 use mimic_input::{Axis, Button, HostEvent, JoyKeys, Mapper, Profile as InputProfile};
 use mimic_preview::server::{FrameTap, InputSink, PreviewConfig, PreviewServer};
 use video_crt::field::Deinterlace;
-use video_crt::Profile;
+use video_crt::{Profile, VectorColor};
 use winit::application::ApplicationHandler;
 use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
@@ -154,6 +153,12 @@ usage: mimic-desktop [options]
                         machine's own monitor)
   --glass AMOUNT        the monitor's front glass mirrors the room, 0 (none)
                         to 1; over the monitor profile's own `glass`
+  --vector-color NAME   vector displays (Vectrex): the lines' colour: phosphor
+                        (the machine's own), white, yellow, amber, turquoise,
+                        light-blue, light-green; also on the console panel
+  --afterglow SETTING   vector displays: the phosphor's afterglow: off, short
+                        (6 ms, the profile's own), medium (25 ms), long
+                        (60 ms) or a time in ms; also on the console panel
   --glass-camera N      the glass mirrors what camera N sees (0 = the first
                         camera) instead of the built-in room; without
                         --glass and without `glass` in the profile at 0.3
@@ -282,7 +287,7 @@ struct Args {
     /// `--overlay FILE|none`.
     overlay: Option<String>,
     crt: Option<String>,
-    glass: Glass,
+    look: Look,
     deinterlace: Deinterlace,
     rewind_mb: u32,
     cheats_dir: Option<PathBuf>,
@@ -337,7 +342,7 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
         cart_write: false,
         overlay: None,
         crt: None,
-        glass: Glass::default(),
+        look: Look::default(),
         deinterlace: Deinterlace::Weave,
         rewind_mb: mimic_debug::session::DEFAULT_BUDGET_MB,
         cheats_dir: None,
@@ -459,16 +464,31 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
             "--crt" => a.crt = Some(value("--crt")?),
             "--glass" => {
                 let v = value("--glass")?;
-                a.glass.amount = Some(
+                a.look.glass = Some(
                     v.parse::<f32>()
                         .ok()
                         .filter(|g| (0.0..=1.0).contains(g))
                         .ok_or_else(|| format!("--glass {v}: 0 to 1"))?,
                 );
             }
+            "--vector-color" => {
+                let v = value("--vector-color")?;
+                a.look.vector_color = Some(VectorColor::parse(&v).ok_or_else(|| {
+                    format!(
+                        "--vector-color {v}: {}",
+                        VectorColor::ALL.map(VectorColor::name).join(", ")
+                    )
+                })?);
+            }
+            "--afterglow" => {
+                let v = value("--afterglow")?;
+                a.look.afterglow_ms = Some(video_crt::beam::afterglow_ms(&v).ok_or_else(|| {
+                    format!("--afterglow {v}: off, short, medium, long or milliseconds")
+                })?);
+            }
             "--glass-camera" => {
                 let v = value("--glass-camera")?;
-                a.glass.camera =
+                a.look.camera =
                     Some(v.parse().map_err(|_| {
                         format!("--glass-camera {v}: a camera number, 0 = the first")
                     })?);
@@ -525,24 +545,34 @@ fn parse_args(argv: Vec<String>) -> Result<Option<Args>, String> {
     Ok(Some(a))
 }
 
-/// `--glass` and `--glass-camera`: the front glass over the monitor
-/// profile's own.
+/// What the command line and the console panel set over the monitor
+/// profile's own: the front glass (`--glass`, `--glass-camera`) and a vector
+/// display's line colour and afterglow (`--vector-color`, `--afterglow`, the
+/// panel's LINE COLOR and AFTERGLOW switches).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Glass {
-    amount: Option<f32>,
+struct Look {
+    glass: Option<f32>,
     camera: Option<u32>,
+    vector_color: Option<VectorColor>,
+    afterglow_ms: Option<f32>,
 }
 
-impl Glass {
+impl Look {
     /// With a camera and nothing said about the glass: this much.
     const WITH_CAMERA: f32 = 0.3;
 
-    /// The profile as the command line wants its glass.
+    /// The profile as the command line and the panel want it.
     fn apply(self, mut profile: Profile) -> Profile {
-        if let Some(g) = self.amount {
+        if let Some(g) = self.glass {
             profile.glass = g;
         } else if self.camera.is_some() && profile.glass <= 0.0 {
             profile.glass = Self::WITH_CAMERA;
+        }
+        if let Some(c) = self.vector_color {
+            profile.vector_color = c;
+        }
+        if let Some(ms) = self.afterglow_ms {
+            profile.phosphor_ms = ms;
         }
         profile
     }
@@ -786,7 +816,7 @@ struct App {
     profile: Profile,
     /// The `--crt` file to re-read when it changes.
     crt_watch: Option<CrtWatch>,
-    glass: Glass,
+    look: Look,
     scale: u32,
     shared: Arc<Shared>,
     input: Sender<HostEvent>,
@@ -903,7 +933,7 @@ struct Started {
     profile: Profile,
     /// `--crt` named a profile file (not a preset).
     crt_file: Option<PathBuf>,
-    glass: Glass,
+    look: Look,
     scale: u32,
     shared: Arc<Shared>,
     input: Sender<HostEvent>,
@@ -1054,7 +1084,7 @@ impl App {
         self.title = st.title;
         self.profile = st.profile;
         self.crt_watch = st.crt_file.map(CrtWatch::new);
-        self.glass = st.glass;
+        self.look = st.look;
         self.scale = st.scale;
         self.shared = st.shared;
         self.input = st.input;
@@ -1079,7 +1109,7 @@ impl App {
                 self.profile.clone(),
                 self.shared.clone(),
                 self.scale,
-                self.glass.camera,
+                self.look.camera,
             ) {
                 Ok(r) => self.render = Some(r),
                 Err(e) => {
@@ -1233,6 +1263,17 @@ impl App {
             self.shared.joy_port.store(value, Ordering::Relaxed);
             return;
         }
+        if id == panel::LINE_COLOR || id == panel::AFTERGLOW {
+            if id == panel::LINE_COLOR {
+                self.look.vector_color = VectorColor::ALL.get(usize::from(value)).copied();
+            } else {
+                self.look.afterglow_ms = video_crt::beam::AFTERGLOW
+                    .get(usize::from(value))
+                    .map(|(_, ms)| *ms);
+            }
+            self.set_look();
+            return;
+        }
         if id == panel::PAD_FIRE {
             self.shared.pad_fire.store(value, Ordering::Relaxed);
             return;
@@ -1325,17 +1366,24 @@ impl App {
 }
 
 impl App {
+    /// The panel changed the look: the profile with it, for the render
+    /// thread.
+    fn set_look(&mut self) {
+        let p = self.look.apply(self.profile.clone());
+        if let Some(r) = &self.render {
+            r.set_profile(p.clone());
+        }
+        self.profile = p;
+    }
+
     /// Live profile editing: take over the `--crt` file when it changed.
     fn reload_crt_profile(&mut self) {
         match self.crt_watch.as_mut().and_then(CrtWatch::poll) {
             Some(Ok(p)) => {
-                let p = self.glass.apply(p);
+                let p = self.look.apply(p);
                 eprintln!("monitor profile '{}' reloaded", p.name);
                 if let Some(r) = &self.render {
                     r.set_profile(p.clone());
-                }
-                if let Ok(mut v) = self.shared.vectors.lock() {
-                    v.tau_ms = p.phosphor_ms;
                 }
                 self.profile = p;
             }
@@ -1497,6 +1545,10 @@ impl App {
                 ports,
                 self.shared.joy_port.load(Ordering::Relaxed),
             ));
+        }
+        if self.shared.vector_display.load(Ordering::Relaxed) {
+            controls.push(panel::line_color_control(self.profile.vector_color));
+            controls.push(panel::afterglow_control(self.profile.phosphor_ms));
         }
         if self.has_pad {
             controls.push(panel::pad_fire_control(
@@ -1725,7 +1777,7 @@ impl ApplicationHandler for App {
             self.profile.clone(),
             self.shared.clone(),
             self.scale,
-            self.glass.camera,
+            self.look.camera,
         ) {
             Ok(r) => self.render = Some(r),
             Err(e) => {
@@ -2105,7 +2157,7 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
         Some(name) => load_profile(name)?,
         None => Profile::default_for(&args.machine),
     };
-    let profile = args.glass.apply(profile);
+    let profile = args.look.apply(profile);
     // A mouse or paddles in a control port: the captured host mouse drives
     // them (click the window to capture, middle button to release); a light
     // pen or light gun: the host pointer over the picture aims it (no
@@ -2136,38 +2188,25 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
     if let Some(keys) = args.joykeys {
         mapper.set_joy_keys(keys, mimic_core::Cycle(0));
     }
-    // Joystick ports of the machine (not the user port, IEC …).
-    let joy_ports = machine
-        .ports()
-        .iter()
-        .filter(|p| {
-            matches!(
-                p.kind,
-                PortKind::CbmControl
-                    | PortKind::AtariJoy
-                    | PortKind::CpcJoy
-                    | PortKind::AmigaGameport
-                    | PortKind::ColecoControl
-                    | PortKind::NesControl
-                    | PortKind::SnesControl
-                    | PortKind::VectrexControl
-                    | PortKind::SegaJoy
-                    | PortKind::MegaDrivePad
-                    | PortKind::AppleGame
-            )
-        })
-        .count()
-        .min(4) as u8;
-    if let Some(port) = args.joyport {
-        if port >= joy_ports {
+    // Joystick ports of the machine (not the user port, IEC …). --joyport
+    // and the panel's switch count them; their ids may have gaps.
+    let joy_port_ids = panel::joystick_port_ids(&machine.ports());
+    let joy_ports = joy_port_ids.len() as u8;
+    if let Some(pos) = args.joyport {
+        let Some(&port) = joy_port_ids.get(usize::from(pos)) else {
             return Err(format!(
                 "--joyport {}: the machine has {joy_ports} joystick port(s)",
-                port + 1
+                pos + 1
             ));
-        }
+        };
         mapper.set_joy_port(port, mimic_core::Cycle(0));
     }
-    let joy_port = mapper.joy_port().unwrap_or(0);
+    // The position of the joysticks' port; 0xff when it is none of the
+    // joystick ports (then the emulation thread leaves it alone).
+    let joy_port = mapper
+        .joy_port()
+        .and_then(|p| joy_port_ids.iter().position(|&id| id == p))
+        .map_or(0xff, |pos| pos as u8);
     let joy_keys = JoyKeys::ALL
         .iter()
         .position(|&k| k == mapper.joy_keys())
@@ -2180,18 +2219,15 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
     if let Ok(mut fields) = shared.fields.lock() {
         fields.mode = args.deinterlace;
     }
-    if let Ok(mut v) = shared.vectors.lock() {
-        v.tau_ms = profile.phosphor_ms;
-    }
     if let Ok(mut o) = shared.overlay.lock() {
         match args.overlay.as_deref() {
             Some("none") => o.fixed = true,
             Some(file) => {
                 let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-                o.current = Some(
+                o.current = Some(Arc::new(
                     video_crt::overlay::Overlay::from_png(&bytes)
                         .map_err(|e| format!("{file}: {e}"))?,
-                );
+                ));
                 o.fixed = true;
             }
             None => o.current = emu::OverlayChoice::find(&args.machine, args.cart.as_deref()),
@@ -2203,6 +2239,9 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
     shared.joy_keys.store(joy_keys, Ordering::Relaxed);
     shared.joy_port.store(joy_port, Ordering::Relaxed);
     shared.joy_ports.store(joy_ports, Ordering::Relaxed);
+    for (slot, &id) in shared.joy_port_ids.iter().zip(&joy_port_ids) {
+        slot.store(id, Ordering::Relaxed);
+    }
     let has_pad = mapper.pad_fire().is_some();
     let pad_fire = mapper
         .pad_fire()
@@ -2354,7 +2393,7 @@ fn start(mut args: Args, settings: &mimic_profile::Settings) -> Result<Started, 
         title: format!("mimic — {}", args.machine),
         profile,
         crt_file,
-        glass: args.glass,
+        look: args.look,
         scale: args.scale,
         shared,
         input: tx,
@@ -2464,7 +2503,7 @@ fn run() -> Result<(), String> {
                 title: "mimic — choose a profile".into(),
                 profile: Profile::preset("raw").unwrap_or_default(),
                 crt_file: None,
-                glass: Glass::default(),
+                look: Look::default(),
                 scale: 1,
                 shared,
                 input: tx,
@@ -2497,7 +2536,7 @@ fn run() -> Result<(), String> {
         shown_title: String::new(),
         profile: st.profile,
         crt_watch: st.crt_file.map(CrtWatch::new),
-        glass: st.glass,
+        look: st.look,
         scale: st.scale,
         shared: st.shared,
         input: st.input,

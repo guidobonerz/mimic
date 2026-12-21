@@ -10,9 +10,11 @@
 //! curvature = 0.05
 //! persistence = 0.4     # desktop and stateful renderers only
 //! phosphor_ms = 6.0     # vector displays: the phosphor's decay time
+//! vector_color = "amber" # vector displays: the lines' colour
 //! glass = 0.3           # the front glass mirrors the room
 //! ```
 
+use mimic_core::frame::Rgb8;
 use serde::Deserialize;
 
 /// The connection a profile models (see [`crate::signal`]). PAL or NTSC
@@ -68,6 +70,85 @@ impl Mask {
     }
 }
 
+/// The colour a vector display's lines glow in (`Profile::vector_color`):
+/// the machine's own phosphor, or a tube of another colour. Lines the
+/// machine colours itself (seen through the Vectrex 3D Imager's wheel)
+/// keep their colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VectorColor {
+    #[default]
+    Phosphor,
+    White,
+    Yellow,
+    Amber,
+    Turquoise,
+    LightBlue,
+    LightGreen,
+}
+
+impl VectorColor {
+    /// Every colour in the order of the desktop's switch.
+    pub const ALL: [Self; 7] = [
+        Self::Phosphor,
+        Self::White,
+        Self::Yellow,
+        Self::Amber,
+        Self::Turquoise,
+        Self::LightBlue,
+        Self::LightGreen,
+    ];
+
+    /// The name in profiles and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Phosphor => "phosphor",
+            Self::White => "white",
+            Self::Yellow => "yellow",
+            Self::Amber => "amber",
+            Self::Turquoise => "turquoise",
+            Self::LightBlue => "light-blue",
+            Self::LightGreen => "light-green",
+        }
+    }
+
+    /// The colour of that name (`lightblue` and `light_blue` too).
+    pub fn parse(name: &str) -> Option<Self> {
+        let want: String = name
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|c| c.name().replace('-', "") == want)
+    }
+
+    /// The tube's colour at full brightness; `None` for the machine's own.
+    pub fn rgb(self) -> Option<Rgb8> {
+        let (r, g, b) = match self {
+            Self::Phosphor => return None,
+            Self::White => (255, 255, 255),
+            Self::Yellow => (255, 236, 64),
+            Self::Amber => (255, 168, 0),
+            Self::Turquoise => (48, 224, 200),
+            Self::LightBlue => (110, 180, 255),
+            Self::LightGreen => (110, 255, 110),
+        };
+        Some(Rgb8 { r, g, b })
+    }
+
+    /// The colour a segment of colour `seen` glows in on a machine whose
+    /// phosphor is `phosphor`: this tube's colour for the machine's plain
+    /// lines, `seen` for lines the machine coloured itself.
+    pub fn map(self, seen: Rgb8, phosphor: Rgb8) -> Rgb8 {
+        match self.rgb() {
+            Some(c) if seen == phosphor => c,
+            _ => seen,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Profile {
@@ -119,6 +200,9 @@ pub struct Profile {
     /// one's afterglow from the moment it was drawn. 0 = the machine's
     /// own picture.
     pub phosphor_ms: f32,
+    /// Vector displays: the colour the lines glow in ([`VectorColor`];
+    /// `phosphor`, the machine's own, by default).
+    pub vector_color: VectorColor,
     /// The front glass as a mirror 0.0 (none) – 1.0: how much of the room
     /// in front of the tube shows in the picture ([`crate::glass`]): the
     /// built-in room, or a frontend's live camera.
@@ -147,6 +231,7 @@ impl Default for Profile {
             vignette: 0.0,
             persistence: 0.0,
             phosphor_ms: 0.0,
+            vector_color: VectorColor::Phosphor,
             glass: 0.0,
         }
     }
@@ -436,6 +521,7 @@ struct Serialized<'a> {
     vignette: f32,
     persistence: f32,
     phosphor_ms: f32,
+    vector_color: &'static str,
     glass: f32,
 }
 
@@ -466,6 +552,7 @@ impl<'a> From<&'a Profile> for Serialized<'a> {
             vignette: p.vignette,
             persistence: p.persistence,
             phosphor_ms: p.phosphor_ms,
+            vector_color: p.vector_color.name(),
             glass: p.glass,
         }
     }
