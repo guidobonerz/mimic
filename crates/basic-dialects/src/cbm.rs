@@ -1,6 +1,6 @@
 //! Commodore BASIC (Microsoft BASIC for the 6502): PET BASIC 1.0, 2.0 and
 //! 4.0, the VIC-20's and the C64's BASIC V2, the C16's and Plus/4's BASIC
-//! 3.5 and the C128's BASIC 7.0.
+//! 3.5, the C128's BASIC 7.0 and the MEGA65's BASIC 65.
 //!
 //! Nothing here is tied to a ROM revision. The interpreter is found in the
 //! CPU's view of `$8000`–`$FFFF` by two patterns:
@@ -73,6 +73,34 @@
 //! ([`CbmBasic::with_ram`]); the interpreter is then still followed while
 //! one of its RAM routines has the ROM switched off for a moment.
 //!
+//! # BASIC 65
+//!
+//! The MEGA65's BASIC grew out of BASIC 7.0: the same keyword tables, the
+//! same frames on a stack of its own, the same stop point. It reads the
+//! text through a 32-bit pointer, so the line step behind the jump is
+//! `LDA [TXTPTR],Z : STA CURLIN : INW TXTPTR : LDA [TXTPTR],Z :
+//! STA CURLIN+1`. Everything else comes from the five loads in a row with
+//! which CLR empties the memory, `LDA #lo : LDY #hi : STA p : STY p+1`:
+//! FRETOP (ROM 920413: `$35`), the frame stack (`$7C`, `$05FF`), the end of
+//! the arrays (`$33`, from `$2000`) and the end of the variables (`$47`,
+//! from `$F740`). The program always starts at `$2001`, a constant of the
+//! line search (`LDA #lo : LDX #hi : LDZ #0 : STZ : STZ`). The program and
+//! the variables are in bank 0, arrays and strings in bank 1:
+//!
+//! - A name is two characters (the second a blank if there is none) and a
+//!   type character: `"` float, `%` integer, `$` string, `&` byte (0 to
+//!   255).
+//! - Variables with two characters: 8 bytes, name, type and the value. The
+//!   eight entries before the first are the reserved ones (DS, EL, ER, ST,
+//!   TI, DS$, DT$, TI$), which the interpreter works out when they are
+//!   read; they are not listed.
+//! - The variables A to Z have fixed places, without a name: in page `$FD`
+//!   bytes from `$00`, integers from `$20`, strings from `$60`, in page
+//!   `$FE` floats from `$00`. They always exist; those that are all zero
+//!   are not listed, but can be set.
+//! - Arrays: name, type, size, number of dimensions, the sizes, the
+//!   elements (one more header byte than elsewhere).
+//!
 //! # Simons' BASIC and TSB
 //!
 //! Extensions that hook the interpreter's vectors run on top of BASIC V2:
@@ -134,7 +162,9 @@
 //! (vector setup, statement handler, dispatch table, REPEAT/LOOP/EXEC),
 //! for Applesoft from the user's Apple II+ ROM (NEWSTT `$D7D2`, LIST
 //! `$D6DA`, GOSUB `$D921`, the stack reset `$D683`, the keyword table
-//! `$D0D0`). No emulator source was used.
+//! `$D0D0`), for BASIC 65 from the user's ROM 920413 (loop `$2D29`, CLR
+//! `$363B`, variable search `$5324`, arrays `$544A`). No emulator source
+//! was used.
 
 use mimic_core::basic::{
     BasicError, BasicFrame, BasicGranularity, BasicInfo, BasicLine, BasicMode, BasicPos,
@@ -188,6 +218,35 @@ struct Rom {
     /// `nn` = 2.
     fe: Vec<String>,
     ce: Vec<String>,
+    /// BASIC 65: where its program and variables are.
+    b65: Option<Layout65>,
+}
+
+/// BASIC 65's memory (see the module text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout65 {
+    /// The first program line.
+    text: u16,
+    /// The first array, and the zero-page pointer behind the last.
+    arrays: u16,
+    strend: u16,
+    /// The first variable, and the zero-page pointer behind the last.
+    vars: u16,
+    varend: u16,
+    fretop: u16,
+    /// The page of the bytes, integers and strings A to Z; the floats are
+    /// in the next.
+    fast: u8,
+}
+
+/// A plain variable.
+struct Scalar {
+    /// Its entry, name included, in the data space.
+    addr: u32,
+    /// Its value.
+    data: u32,
+    name: String,
+    kind: VarKind,
 }
 
 /// An extension on top of the ROM's BASIC: Simons' BASIC or TSB.
@@ -256,10 +315,23 @@ enum VarKind {
     Float,
     Int,
     Str,
+    /// BASIC 65: 0 to 255.
+    Byte,
     Function,
 }
 
 impl VarKind {
+    /// By BASIC 65's type character.
+    fn of65(c: u8) -> Self {
+        match c {
+            b'"' => VarKind::Float,
+            b'%' => VarKind::Int,
+            b'$' => VarKind::Str,
+            b'&' => VarKind::Byte,
+            _ => VarKind::Function,
+        }
+    }
+
     fn of(b0: u8, b1: u8) -> Self {
         match (b0 & 0x80 != 0, b1 & 0x80 != 0) {
             (false, false) => VarKind::Float,
@@ -271,7 +343,7 @@ impl VarKind {
 
     fn ty(self) -> BasicType {
         match self {
-            VarKind::Int => BasicType::Int,
+            VarKind::Int | VarKind::Byte => BasicType::Int,
             VarKind::Str => BasicType::Str,
             _ => BasicType::Float,
         }
@@ -279,6 +351,7 @@ impl VarKind {
 
     fn element_bytes(self) -> u16 {
         match self {
+            VarKind::Byte => 1,
             VarKind::Int => 2,
             VarKind::Str => 3,
             _ => 5,
@@ -444,10 +517,16 @@ fn var_name(b0: u8, b1: u8, kind: VarKind, ascii: bool) -> String {
     }
     match kind {
         VarKind::Int => name.push('%'),
+        VarKind::Byte => name.push('&'),
         VarKind::Str => name.push('$'),
         _ => {}
     }
     name
+}
+
+/// A name as BASIC 65 stores it: a blank for no second character.
+fn var_name65(b0: u8, b1: u8, kind: VarKind) -> String {
+    var_name(b0, if b1 == b' ' { 0 } else { b1 }, kind, false)
 }
 
 /// The interpreter as it is mapped now.
@@ -471,17 +550,22 @@ impl View<'_> {
         peek(self.host, self.data, u32::from(addr))
     }
 
-    /// Variables, arrays and strings.
+    /// Variables, arrays and strings (BASIC 65: arrays and strings).
     fn vb(&self, addr: u16) -> u8 {
-        peek(self.host, self.data, self.var_off + u32::from(addr))
+        self.at(self.var_off + u32::from(addr))
+    }
+
+    /// Any address of the data space.
+    fn at(&self, addr: u32) -> u8 {
+        peek(self.host, self.data, addr)
     }
 
     fn vw(&self, addr: u16) -> u16 {
         u16::from_le_bytes([self.vb(addr), self.vb(addr.wrapping_add(1))])
     }
 
-    fn vbytes<const N: usize>(&self, addr: u16) -> [u8; N] {
-        std::array::from_fn(|i| self.vb(addr.wrapping_add(i as u16)))
+    fn bytes_at<const N: usize>(&self, addr: u32) -> [u8; N] {
+        std::array::from_fn(|i| self.at(addr + i as u32))
     }
 
     fn w(&self, addr: u16) -> u16 {
@@ -510,7 +594,10 @@ impl View<'_> {
     }
 
     fn fretop(&self) -> u16 {
-        self.pointer(8)
+        match &self.rom.b65 {
+            Some(l) => self.w(l.fretop),
+            None => self.pointer(8),
+        }
     }
 
     fn curlin(&self) -> u16 {
@@ -523,7 +610,7 @@ impl View<'_> {
 
     fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();
-        let mut at = self.pointer(0);
+        let mut at = self.rom.b65.map_or_else(|| self.pointer(0), |l| l.text);
         while out.len() < MAX_LINES {
             let link = self.w(at);
             if link < 0x100 {
@@ -760,8 +847,11 @@ impl View<'_> {
         (first..first + 64).find_map(chain).unwrap_or_default()
     }
 
-    /// Plain variables: (entry address, name, kind).
-    fn scalars(&self) -> Vec<(u16, String, VarKind)> {
+    /// Plain variables; of BASIC 65's A to Z all, or those not zero.
+    fn scalars(&self, all: bool) -> Vec<Scalar> {
+        if let Some(l) = &self.rom.b65 {
+            return self.scalars65(l, all);
+        }
         let (start, end) = (self.vartab(), self.arytab());
         let mut out = Vec::new();
         let mut at = start;
@@ -769,34 +859,112 @@ impl View<'_> {
             let (b0, b1) = (self.vb(at), self.vb(at + 1));
             let kind = VarKind::of(b0, b1);
             if kind != VarKind::Function {
-                out.push((at, var_name(b0, b1, kind, self.rom.apple), kind));
+                out.push(Scalar {
+                    addr: self.var_off + u32::from(at),
+                    data: self.var_off + u32::from(at) + 2,
+                    name: var_name(b0, b1, kind, self.rom.apple),
+                    kind,
+                });
             }
             at += 7;
         }
         out
     }
 
+    /// The places of BASIC 65's variables A to Z: (type, first address,
+    /// bytes each).
+    fn fast65(l: &Layout65) -> [(VarKind, u16, u16); 4] {
+        let page = u16::from(l.fast) << 8;
+        [
+            (VarKind::Float, page.wrapping_add(0x100), 5),
+            (VarKind::Int, page | 0x20, 2),
+            (VarKind::Str, page | 0x60, 3),
+            (VarKind::Byte, page, 1),
+        ]
+    }
+
+    fn scalars65(&self, l: &Layout65, all: bool) -> Vec<Scalar> {
+        let mut out = Vec::new();
+        for (kind, base, size) in Self::fast65(l) {
+            for i in 0..26u8 {
+                let at = base.wrapping_add(u16::from(i) * size);
+                if all || (0..size).any(|k| self.b(at.wrapping_add(k)) != 0) {
+                    out.push(Scalar {
+                        addr: u32::from(at),
+                        data: u32::from(at),
+                        name: var_name65(b'A' + i, b' ', kind),
+                        kind,
+                    });
+                }
+            }
+        }
+        let end = self.w(l.varend);
+        let mut at = l.vars;
+        while at < end && end - at >= 8 && out.len() < MAX_VARS {
+            let kind = VarKind::of65(self.b(at + 2));
+            if kind != VarKind::Function {
+                out.push(Scalar {
+                    addr: u32::from(at),
+                    data: u32::from(at) + 3,
+                    name: var_name65(self.b(at), self.b(at + 1), kind),
+                    kind,
+                });
+            }
+            at += 8;
+        }
+        out
+    }
+
+    /// The name of the variable whose value is at `data` (FOR's pointer).
+    fn name_at(&self, data: u16) -> String {
+        let Some(l) = &self.rom.b65 else {
+            let entry = data.wrapping_sub(2);
+            let (b0, b1) = (self.vb(entry), self.vb(entry.wrapping_add(1)));
+            return var_name(b0, b1, VarKind::of(b0, b1), self.rom.apple);
+        };
+        for (kind, base, size) in Self::fast65(l) {
+            let i = data.wrapping_sub(base) / size;
+            if i < 26 {
+                return var_name65(b'A' + i as u8, b' ', kind);
+            }
+        }
+        let [b0, b1, ty] = self.bytes(data.wrapping_sub(3));
+        var_name65(b0, b1, VarKind::of65(ty))
+    }
+
     fn arrays(&self) -> Vec<Array> {
-        let (start, end) = (self.arytab(), self.strend());
+        let b65 = self.rom.b65;
+        let (start, end) = match &b65 {
+            Some(l) => (l.arrays, self.w(l.strend)),
+            None => (self.arytab(), self.strend()),
+        };
+        // BASIC 65 has the type in a byte of its own.
+        let extra = u16::from(b65.is_some());
         let mut out = Vec::new();
         let mut at = start;
-        while at < end && end - at >= 7 && out.len() < MAX_VARS {
+        while at < end && end - at >= 7 + extra && out.len() < MAX_VARS {
             let (b0, b1) = (self.vb(at), self.vb(at + 1));
-            let kind = VarKind::of(b0, b1);
-            let size = self.vw(at + 2);
-            let n = u16::from(self.vb(at + 4));
-            let header = 5 + 2 * n;
+            let kind = match b65 {
+                Some(_) => VarKind::of65(self.vb(at + 2)),
+                None => VarKind::of(b0, b1),
+            };
+            let size = self.vw(at + 2 + extra);
+            let n = u16::from(self.vb(at + 4 + extra));
+            let header = 5 + extra + 2 * n;
             if n == 0 || size < header || size > end - at {
                 break;
             }
             let dims: Vec<u32> = (0..n)
                 .map(|i| {
-                    let d = at + 5 + 2 * i;
+                    let d = at + 5 + extra + 2 * i;
                     u32::from(u16::from_be_bytes([self.vb(d), self.vb(d + 1)]))
                 })
                 .collect();
             let array = Array {
-                name: var_name(b0, b1, kind, self.rom.apple),
+                name: match b65 {
+                    Some(_) => var_name65(b0, b1, kind),
+                    None => var_name(b0, b1, kind, self.rom.apple),
+                },
                 kind,
                 addr: at,
                 data: at + header,
@@ -813,8 +981,9 @@ impl View<'_> {
         out
     }
 
-    fn string(&self, at: u16) -> String {
-        let (len, ptr) = (self.vb(at), self.vw(at.wrapping_add(1)));
+    fn string(&self, at: u32) -> String {
+        let [len, lo, hi] = self.bytes_at(at);
+        let ptr = u16::from_le_bytes([lo, hi]);
         let mut s = String::new();
         for i in 0..u16::from(len) {
             push_char(&mut s, self.vb(ptr.wrapping_add(i)), self.rom.apple);
@@ -824,26 +993,28 @@ impl View<'_> {
 
     /// The value stored at `at` (a variable's bytes behind its name, or an
     /// array element).
-    fn value(&self, at: u16, kind: VarKind) -> BasicValue {
+    fn value(&self, at: u32, kind: VarKind) -> BasicValue {
         match kind {
-            VarKind::Int => {
-                let bytes = [self.vb(at), self.vb(at.wrapping_add(1))];
-                BasicValue::Int(i64::from(i16::from_be_bytes(bytes)))
-            }
+            VarKind::Int => BasicValue::Int(i64::from(i16::from_be_bytes(self.bytes_at(at)))),
             VarKind::Str => BasicValue::Str(self.string(at)),
-            _ => BasicValue::Float(float_value(self.vbytes(at), true)),
+            VarKind::Byte => BasicValue::Int(i64::from(self.at(at))),
+            _ => BasicValue::Float(float_value(self.bytes_at(at), true)),
         }
     }
 
     /// The bytes that store `value` at `at`.
     fn plan(
         &self,
-        at: u16,
+        at: u32,
         kind: VarKind,
         value: &BasicValue,
     ) -> Result<Vec<(u32, u8)>, BasicError> {
-        let (target, bytes): (u16, Vec<u8>) = match kind {
+        let (target, bytes): (u32, Vec<u8>) = match kind {
             VarKind::Int => (at, int16(value)?.to_be_bytes().to_vec()),
+            VarKind::Byte => {
+                let byte = u8::try_from(int16(value)?).map_err(|_| BasicError::OutOfRange)?;
+                (at, vec![byte])
+            }
             VarKind::Str => {
                 let BasicValue::Str(s) = value else {
                     return Err(BasicError::TypeMismatch);
@@ -855,21 +1026,19 @@ impl View<'_> {
                     .ok_or(BasicError::OutOfRange)?;
                 // Only in place: the same length, and not a literal in
                 // the program text.
-                let ptr = self.vw(at.wrapping_add(1));
-                if bytes.len() != usize::from(self.vb(at)) || ptr < self.fretop() {
+                let [len, lo, hi] = self.bytes_at(at);
+                let ptr = u16::from_le_bytes([lo, hi]);
+                if bytes.len() != usize::from(len) || ptr < self.fretop() {
                     return Err(BasicError::Unsupported);
                 }
-                (ptr, bytes)
+                (self.var_off + u32::from(ptr), bytes)
             }
             _ => (at, float_bytes(number(value)?)?.to_vec()),
         };
         Ok(bytes
             .into_iter()
             .enumerate()
-            .map(|(i, b)| {
-                let at = target.wrapping_add(i as u16);
-                (self.var_off + u32::from(at), b)
-            })
+            .map(|(i, b)| (target + i as u32, b))
             .collect())
     }
 }
@@ -947,7 +1116,7 @@ impl CbmBasic {
     /// be looked for again and that changed anything.
     fn rescan_ext(&self, host: &dyn DebugTarget, rom: Option<&Rom>) -> Option<(Option<Ext>, u16)> {
         // IGONE as the ROM sets it points behind its own jump.
-        let hooked = rom.and_then(|r| {
+        let hooked = rom.filter(|r| r.b65.is_none()).and_then(|r| {
             let [0x6c, lo, hi] = r.signature else {
                 return None;
             };
@@ -1196,6 +1365,78 @@ fn loop_v35(mem: &[u8]) -> Option<(usize, u16, u16, Stack)> {
     Some((at, curlin.checked_sub(0x0e)?, txtptr, stack))
 }
 
+/// The statement loop of BASIC 65: (index of `JMP ($0308)`, TXTTAB as it
+/// would be, TXTPTR, the stack, the memory layout).
+fn loop_65(mem: &[u8]) -> Option<(usize, u16, u16, Stack, Layout65)> {
+    // The line step: LDA [TXTPTR],Z : STA CURLIN : INW TXTPTR :
+    // LDA [TXTPTR],Z : STA CURLIN+1.
+    let (at, curlin, txtptr) = mem
+        .windows(3)
+        .enumerate()
+        .filter(|(_, w)| *w == [0x6c, 0x08, 0x03])
+        .find_map(|(i, _)| {
+            let tail = &mem[i + 3..mem.len().min(i + 0xc0)];
+            tail.windows(12)
+                .find(|w| {
+                    let tp = w[2];
+                    w[..2] == [0xea, 0xb2]
+                        && w[3] == 0x85
+                        && w[5..10] == [0xe3, tp, 0xea, 0xb2, tp]
+                        && w[10] == 0x85
+                        && w[11] == w[4].wrapping_add(1)
+                })
+                .map(|w| (i, u16::from(w[4]), u16::from(w[2])))
+        })?;
+    // LDA #lo : LDY #hi : STA p : STY p+1: (p, the constant).
+    let load = |w: &[u8]| {
+        (w[0] == 0xa9
+            && w[2] == 0xa0
+            && w[4] == 0x85
+            && w[6] == 0x84
+            && w[7] == w[5].wrapping_add(1))
+        .then(|| (u16::from(w[5]), u16::from_le_bytes([w[1], w[3]])))
+    };
+    // CLR: FRETOP, the frame stack, the arrays and the variables.
+    let [fretop, tos, strend, varend] = mem.windows(32).find_map(|w| {
+        Some([
+            load(&w[..8])?,
+            load(&w[8..16])?,
+            load(&w[16..24])?,
+            load(&w[24..])?,
+        ])
+    })?;
+    // The line search: LDA #lo : LDX #hi : LDZ #0 : STZ p : STZ p+1.
+    let text = mem
+        .windows(10)
+        .find(|w| {
+            w[0] == 0xa9
+                && w[2] == 0xa2
+                && w[4..7] == [0xa3, 0x00, 0x64]
+                && w[8] == 0x64
+                && w[9] == w[7].wrapping_add(1)
+        })
+        .map(|w| u16::from_le_bytes([w[1], w[3]]))?;
+    // The variable search: LDY #page : LDA name+1 : CMP #' ' : BNE.
+    let fast = mem
+        .windows(7)
+        .find(|w| w[0] == 0xa0 && w[2] == 0xa5 && w[4..] == [0xc9, b' ', 0xd0])
+        .map(|w| w[1])?;
+    let layout = Layout65 {
+        text,
+        arrays: strend.1,
+        strend: strend.0,
+        vars: varend.1,
+        varend: varend.0,
+        fretop: fretop.0,
+        fast,
+    };
+    let stack = Stack::Own {
+        tos: tos.0,
+        top: tos.1,
+    };
+    Some((at, curlin.checked_sub(0x0e)?, txtptr, stack, layout))
+}
+
 /// Search the CPU's view from `base` to `$FFFF` for the interpreter.
 fn find(host: &dyn DebugTarget, space: MemSpaceId, base: u16) -> Option<Rom> {
     let base = usize::from(base);
@@ -1220,8 +1461,10 @@ fn find(host: &dyn DebugTarget, space: MemSpaceId, base: u16) -> Option<Rom> {
         .windows(6)
         .take(0x200)
         .any(|w| w == [b'H', b'I', b'M', b'E', b'M', b':' | 0x80]);
-    let (dispatch, txttab, txtptr, stack) = match loop_v2(&mem, addr) {
-        Some((loop_at, txtptr)) => {
+    let b65 = loop_65(&mem);
+    let (dispatch, txttab, txtptr, stack) = match (&b65, loop_v2(&mem, addr)) {
+        (Some((at, txttab, txtptr, stack, _)), _) => (*at, *txttab, *txtptr, *stack),
+        (None, Some((loop_at, txtptr))) => {
             // CHRGET is 7 bytes before TXTPTR, TXTTAB $48 before CHRGET
             // (Applesoft: $4A).
             let txttab = txtptr.checked_sub(if apple { 0x51 } else { 0x4f })?;
@@ -1235,7 +1478,7 @@ fn find(host: &dyn DebugTarget, space: MemSpaceId, base: u16) -> Option<Rom> {
             };
             (dispatch, txttab, txtptr, stack)
         }
-        None => loop_v35(&mem)?,
+        (None, None) => loop_v35(&mem)?,
     };
     let (keywords, used) = words(&mem[table..], 0x7f, apple);
     let token = |word: &str, default: u8| {
@@ -1268,6 +1511,7 @@ fn find(host: &dyn DebugTarget, space: MemSpaceId, base: u16) -> Option<Rom> {
         keywords,
         fe,
         ce,
+        b65: b65.map(|(.., layout)| layout),
     })
 }
 
@@ -1286,6 +1530,8 @@ impl Dialect for CbmBasic {
             "Applesoft BASIC"
         } else if self.rom.is_none() {
             "Commodore BASIC"
+        } else if self.rom.as_ref().is_some_and(|r| r.b65.is_some()) {
+            "BASIC 65"
         } else if self.rom.as_ref().is_some_and(|r| !r.fe.is_empty()) {
             "Commodore BASIC 7.0"
         } else if has("RLUM") {
@@ -1377,13 +1623,13 @@ impl Dialect for CbmBasic {
             return Vec::new();
         };
         let mut vars: Vec<BasicVar> = v
-            .scalars()
+            .scalars(false)
             .into_iter()
-            .map(|(at, name, kind)| BasicVar {
-                name,
-                ty: kind.ty(),
-                addr: v.var_off + u32::from(at),
-                value: Some(v.value(at + 2, kind)),
+            .map(|s| BasicVar {
+                name: s.name,
+                ty: s.kind.ty(),
+                addr: s.addr,
+                value: Some(v.value(s.data, s.kind)),
                 dims: Vec::new(),
             })
             .collect();
@@ -1416,7 +1662,7 @@ impl Dialect for CbmBasic {
         }
         let size = u32::from(a.kind.element_bytes());
         Ok((first..total.min(first.saturating_add(count)))
-            .map(|i| v.value(a.data.wrapping_add((i * size) as u16), a.kind))
+            .map(|i| v.value(v.var_off + u32::from(a.data) + i * size, a.kind))
             .collect())
     }
 
@@ -1450,11 +1696,9 @@ impl Dialect for CbmBasic {
                     line,
                     txt,
                 } => {
-                    let entry = var.wrapping_sub(2);
-                    let (b0, b1) = (v.vb(entry), v.vb(entry.wrapping_add(1)));
                     let magnitude = float_value(step, false);
                     BasicFrame::For {
-                        var: var_name(b0, b1, VarKind::of(b0, b1), v.rom.apple),
+                        var: v.name_at(var),
                         limit: BasicValue::Float(float_value(limit, true)),
                         step: BasicValue::Float(if sign & 0x80 != 0 {
                             -magnitude
@@ -1478,12 +1722,12 @@ impl Dialect for CbmBasic {
         let v = self.view(host).ok_or(BasicError::Inactive)?;
         match index {
             None => {
-                let (at, _, kind) = v
-                    .scalars()
+                let s = v
+                    .scalars(true)
                     .into_iter()
-                    .find(|(_, n, _)| n == name)
+                    .find(|s| s.name == name)
                     .ok_or(BasicError::NoSuchVariable)?;
-                v.plan(at + 2, kind, value)
+                v.plan(s.data, s.kind, value)
             }
             Some(i) => {
                 let a = v
@@ -1494,9 +1738,7 @@ impl Dialect for CbmBasic {
                 if i >= a.elements() {
                     return Err(BasicError::OutOfRange);
                 }
-                let at = a
-                    .data
-                    .wrapping_add((i * u32::from(a.kind.element_bytes())) as u16);
+                let at = v.var_off + u32::from(a.data) + i * u32::from(a.kind.element_bytes());
                 v.plan(at, a.kind, value)
             }
         }
@@ -1518,3 +1760,5 @@ impl Dialect for CbmBasic {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests65;

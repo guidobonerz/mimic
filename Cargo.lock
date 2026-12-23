@@ -2463,6 +2463,7 @@ dependencies = [
 name = "machine-mega65"
 version = "0.1.0"
 dependencies = [
+ "basic-dialects",
  "chips-cbm",
  "cpu-45gs02",
  "devices-input",

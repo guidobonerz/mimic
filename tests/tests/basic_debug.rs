@@ -69,8 +69,19 @@ impl Gate {
 
     fn build(machine: &str, model: Option<&str>, options: &[(&str, &str)], typist: Typist) -> Self {
         let dir = media_backends::roms::env_dir().expect("no ROM folder");
+        let roms = media_backends::roms::load(&dir, machine).expect("ROMs");
+        Self::with_roms(machine, model, options, typist, roms)
+    }
+
+    fn with_roms(
+        machine: &str,
+        model: Option<&str>,
+        options: &[(&str, &str)],
+        typist: Typist,
+        roms: std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> Self {
         let config = MachineConfig {
-            roms: media_backends::roms::load(&dir, machine).expect("ROMs"),
+            roms,
             model: model.map(str::to_string),
             options: options
                 .iter()
@@ -1418,6 +1429,159 @@ fn c128() {
     g.type_line("Y");
     g.run_for(3_000_000);
     g.name = "c128 in C64 mode".into();
+    gate(g, "Commodore BASIC V2");
+}
+
+/// The official ROM: `EMU_MEGA65_ROM`, else the ROM folder's last
+/// `mega65/official-*.rom`.
+fn mega65_rom() -> Vec<u8> {
+    let path = std::env::var_os("EMU_MEGA65_ROM").map_or_else(
+        || {
+            let dir = media_backends::roms::env_dir().expect("no ROM folder");
+            let mut found: Vec<_> = std::fs::read_dir(dir.join("mega65"))
+                .expect("no folder mega65")
+                .filter_map(|e| Some(e.ok()?.path()))
+                .filter(|p| {
+                    let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+                    n.starts_with("official-") && n.ends_with(".rom")
+                })
+                .collect();
+            found.sort();
+            found.pop().expect("no official MEGA65 ROM")
+        },
+        std::path::PathBuf::from,
+    );
+    std::fs::read(path).unwrap()
+}
+
+/// The MEGA65 at BASIC 65's READY.
+fn mega65() -> Gate {
+    let typist: Typist = Box::new(|text, start| {
+        let (events, end) = mimic_core::input::typed_lines(
+            text,
+            mimic_core::Cycle(start),
+            machine_mega65::typing::LINE_PAUSE,
+            machine_mega65::typing::typed_events,
+        );
+        (events, end.0)
+    });
+    let roms = [("mega65-rom".to_string(), mega65_rom())].into();
+    let mut g = Gate::with_roms("mega65", None, &[], typist, roms);
+    g.run_for(320_000_000);
+    g
+}
+
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn mega65_basic_65() {
+    gate(mega65(), "BASIC 65");
+}
+
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn mega65_loops() {
+    // Tokens of two bytes: $FE nn and $CE nn.
+    loops(mega65(), "BANK15:C=POT(1):BORDER2:D=MOD(5,3)");
+}
+
+/// What BASIC 65 stores its own way: names of two characters beside the
+/// fixed places of A to Z, bytes, arrays with a type byte.
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn mega65_variables() {
+    let mut g = mega65();
+    for line in [
+        "10 DIMQ(2,3),N%(4),T$(2),U&(5):Q(1,2)=7.5:N%(3)=-300:T$(1)=\"HEY\":U&(5)=200",
+        "20 AB=1.5:CD%=-2:EF$=\"XY\"+\"Z\":GH&=255:Z&=9:Y$=\"Q\"+\"R\"",
+        "30 FORKL=5TO1STEP-2:GOSUB50:NEXTKL",
+        "40 PRINTAB;CD%;EF$;GH&;Q(1,2);N%(3):END",
+        "50 AB=AB*2:RETURN",
+    ] {
+        g.type_line(line);
+    }
+    g.keys("RUN\n");
+    let at = |line, statement| Command::BasicRunTo {
+        line,
+        statement: Some(statement),
+    };
+    assert_eq!(g.run(at(50, 1)), ("basic_step".into(), 50, 1));
+    let names: Vec<String> = g.ok(Command::BasicVars)["vars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap().to_string())
+        .collect();
+    // The reserved variables are not among them, nor A to Z at zero.
+    assert_eq!(
+        names,
+        ["Y$", "Z&", "AB", "CD%", "EF$", "GH&", "KL", "Q", "N%", "T$", "U&"]
+    );
+    for (name, value) in [
+        ("AB", json!(3.0)),
+        ("CD%", json!(-2)),
+        ("EF$", json!("XYZ")),
+        ("GH&", json!(255)),
+        ("Z&", json!(9)),
+        ("Y$", json!("QR")),
+        ("KL", json!(5.0)),
+    ] {
+        assert_eq!(g.var(name), value, "{name}");
+    }
+    assert_eq!(
+        g.stack()["frames"],
+        json!([{"kind": "gosub", "line": 30, "statement": 1},
+               {"kind": "for", "var": "KL", "limit": 1.0, "step": -2.0,
+                "line": 30, "statement": 0}])
+    );
+    let mut array = |name: &str, first, count| {
+        g.ok(Command::BasicArray {
+            name: name.into(),
+            first: Some(first),
+            count: Some(count),
+        })["values"]
+            .clone()
+    };
+    // The first index runs fastest: Q(1,2) is 1 + 2 * 3.
+    assert_eq!(array("Q", 6, 3), json!([0.0, 7.5, 0.0]));
+    assert_eq!(array("N%", 2, 3), json!([0, -300, 0]));
+    assert_eq!(array("T$", 0, 2), json!(["", "HEY"]));
+    assert_eq!(array("U&", 4, 2), json!([0, 200]));
+    // Written by the debugger, used by the program; X is still zero.
+    g.set("X", json!(0.5));
+    assert_eq!(g.var("X"), json!(0.5));
+    g.set("GH&", json!(17));
+    let too_big = Command::BasicSetVar {
+        name: "GH&".into(),
+        index: None,
+        value: json!(256),
+    };
+    g.err(too_big);
+    g.set("CD%", json!(1234));
+    assert_eq!(g.run(at(40, 1)), ("basic_step".into(), 40, 1));
+    assert_eq!(g.var("GH&"), json!(17));
+    assert_eq!(g.var("CD%"), json!(1234));
+    assert_eq!(g.var("AB"), json!(12.0));
+}
+
+/// The Open ROMs' BASIC is another interpreter: nothing to debug.
+#[test]
+#[ignore = "needs the MEGA65 Open ROMs (mega65/mega65.rom)"]
+fn mega65_open_roms() {
+    let typist: Typist = Box::new(machine_mega65::typing::typed_events);
+    let mut g = Gate::new("mega65", None, typist);
+    g.run_for(200_000_000);
+    assert_eq!(g.ok(Command::BasicState)["mode"], "inactive");
+}
+
+/// GO64: the same machine with BASIC V2.
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn mega65_c64_mode() {
+    let mut g = mega65();
+    g.type_line("GO64");
+    g.type_line("Y");
+    g.run_for(240_000_000);
+    g.name = "mega65 in C64 mode".into();
     gate(g, "Commodore BASIC V2");
 }
 

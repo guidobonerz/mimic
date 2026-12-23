@@ -188,7 +188,17 @@ Own choices (not asked): the change to the contract above instead of a stop poin
 
 Limits: only BASIC 1.05 was read (RISC OS 3.00 to 3.11 carry it; with another version the loop may still be found while the workspace offsets differ, which then shows as inactive or as nonsense); a frame is missed or invented if a value on the stack happens to have a frame's shape; the order of the frames is the stack's, so here it is exact, but a call from a typed command inside another call is not told; LOCAL's saved values, ON ERROR and LIBRARY/INSTALLed programs are not shown, a statement in an installed library has no place; `IF a PRINT …` without THEN is not told from its IF; halted inside a statement the place relies on R12 being the statement's pointer; arrays as parameters and whole-array operations were not tried. Not checked: the models A305, A440 and A3000 (the same ROM), RISC OS 2 (BASIC 1.04) and Arthur.
 
-**With that every milestone of the phase is built.** Waiting, both for a file from the user: BASIC 65 on the MEGA65 (the official ROM 920xxx) and Integer BASIC on the Apple II (a good dump of ROM 341-0002).
+**With that every milestone of the phase is built.** Waiting, both for a file from the user: BASIC 65 on the MEGA65 (the official ROM 920xxx) and Integer BASIC on the Apple II (a good dump of ROM 341-0002). (BASIC 65: built 2026-12-23, below.)
+
+2026-12-23: **BASIC 65 on the MEGA65 built** (the rest of M2; the user: "mach weiter"), read from the user's ROM 920413 with the tool `disassemble`. `cbm::CbmBasic` knows it as a third family beside V2 and 3.5/7.0:
+
+- **As BASIC 7.0:** the stop point `JMP ($0308)`, the keyword tables with the `$FE nn` and `$CE nn` tokens, the GOSUB, FOR and DO frames on a stack of the interpreter's own (pointer `$7C`, top `$05FF`).
+- **Different:** the text is read through a 32-bit pointer (`LDA [$3B],Z`), so the loop is found by another line step; the program always starts at `$2001`; the variables are in bank 0, arrays and strings in bank 1. A name carries a type character (`"`, `%`, `$`, `&`); A to Z have fixed places in `$FD00`–`$FEFF`, names of two characters are 8-byte entries from `$F740`. The new type `&` is a byte (0 to 255), reported as an integer.
+- **Not tied to the ROM build:** the pointers and constants are the operands of CLR's five loads in a row, of the line search and of the variable search.
+
+The machine scans from `$2000`, reads the data from its physical space and offers the decoder in C64 mode too (BASIC V2). `capabilities` says `"basic": true` on the MEGA65 now, also with the Open ROMs, where the mode stays `inactive`. Gate: `basic_debug` `mega65_basic_65` (the common gate), `mega65_loops`, `mega65_variables` (every type, arrays of each, a FOR over a two-character name, writing) and `mega65_c64_mode`; 5 unit tests on a hand-built image.
+
+My decisions: A to Z are listed only when not zero (they always exist, 104 of them), but any can be set; the reserved variables (DS, EL, ER, ST, TI, DS$, DT$, TI$) are not listed, since the interpreter works them out when they are read. Limits: those of the Commodore decoder (a string only in place with the same length, statements behind THEN belong to the IF, DEF FN not listed); only ROM 920413 was tried; handlers of COLLISION, MOUSE and TRAP were not tried.
 
 ## Risks and open items
 
@@ -196,7 +206,7 @@ Limits: only BASIC 1.05 was read (RISC OS 3.00 to 3.11 carry it; with another ve
 - **TI BASIC** is not machine code: a stop point there needs a breakpoint on a GROM address, which `DebugHooks` may not offer yet; at worst line granularity. (Done 2026-11-20: its statement loop is machine code in the console ROM; nothing new was needed.)
 - **Archimedes:** BBC BASIC V is a RISC OS module with its workspace behind a register; the least certain part, hence last in M7. (Done 2026-11-21; it needed a small addition to the contract, see Status.)
 - **Atari BASIC** tokenises at entry and keeps a table of variable names: a decoder of its own.
-- **MEGA65:** the official ROM 920413 is there since 2026-12-12 and runs (Phase 33, M7), so BASIC 65 can be built; not begun. ROM builds move addresses often; only the pattern search carries there.
+- **MEGA65:** BASIC 65 done 2026-12-23 with the official ROM 920413. ROM builds move addresses often; the pattern search should carry, but no other build was tried.
 - **Watchpoint stop points** fire at the first byte written; a machine that uses one on a two-byte line variable has to watch the byte written last (contract above). Not exercised by the toy machine, which uses an exec stop point.
 - **Sources:** token tables and system variables come from documentation only (Mapping the C64, the Atari BASIC Source Book, the Spectrum ROM disassembly …), never from another emulator's source; each goes into `docs/sources.md` with its milestone.
 - Not in the phase: panels in the desktop and web frontends, loaded BASICs, watchpoints on variables, conditions on BASIC breakpoints, a line trace, entering or changing program lines through the debugger. Machines still to come (Colour Genie, QL, KC85) join `basic-dialects` in their own phases.

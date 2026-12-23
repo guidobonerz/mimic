@@ -213,6 +213,9 @@ pub struct Mega65 {
     /// Option `rtc=host`: the clock takes the host's time when the frontend
     /// lends it.
     rtc_host: bool,
+    /// The BASIC interpreter as the debugger sees it (derived from what is
+    /// mapped; not machine state): BASIC 65, or BASIC V2 in C64 mode.
+    basic: basic_dialects::cbm::CbmBasic,
 }
 
 fn load_rom(config: &MachineConfig) -> Result<Vec<u8>, ConfigError> {
@@ -298,6 +301,9 @@ impl Mega65 {
             fb: vec![Rgb8::default(); (WIDTH * HEIGHT) as usize],
             field_done_pending: false,
             rtc_host,
+            basic: basic_dialects::cbm::CbmBasic::new(CPU_SPACE)
+                .with_ram(PHYS_SPACE, 0x1_0000)
+                .scan_from(0x2000),
         };
         m.board.rtc = rtc::Rtc::new(clock);
         m.power_on();
@@ -946,6 +952,13 @@ impl Machine for Mega65 {
         gfx::view(&self.board, id, opts)
     }
 
+    fn basic(&mut self) -> Option<&mut dyn mimic_core::basic::BasicDebug> {
+        if let Some(found) = self.basic.rescan(self) {
+            self.basic = found;
+        }
+        Some(self)
+    }
+
     fn devices(&self) -> Vec<DeviceId> {
         let mut d = vec![CPU];
         if self.drive.as_ref().is_some_and(|d| d.is_true()) {
@@ -1177,6 +1190,8 @@ impl Machine for Mega65 {
         Ok(())
     }
 }
+
+basic_dialects::impl_basic_debug!(Mega65, basic);
 
 impl DebugTarget for Mega65 {
     fn regs(&self) -> RegisterSet {

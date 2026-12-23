@@ -38,7 +38,7 @@ Found and fixed on the way:
 - Print jobs never came out without a debugger: the fast loop did not tell the printer of a field's end.
 - Typing `^` and `_`.
 Seen, not cleared up: `PAINT 160,120,2,2` filled nothing (perhaps my choice of point and mode); `HEADER`, `COPY` and `SCRATCH` were not tried properly.
-**Gate:** ROMs, D81 and C64 mode are met; the measurements on the user's MEGA65 are open. Open besides: M8 (waits for `HICKUP.M65`); NTSC, attic RAM, SPRBPMEN without 16 colours, SPRYADJ, bitplane attributes, 16-colour bitplanes and the rest of M3–M6's open items below; BASIC 65 for the BASIC debugger (Phase 35), no longer blocked.
+**Gate:** ROMs, D81 and C64 mode are met; the measurements on the user's MEGA65 are open. Open besides: M8 (waits for `HICKUP.M65`); NTSC, attic RAM, SPRBPMEN without 16 colours, SPRYADJ, bitplane attributes, 16-colour bitplanes and the rest of M3–M6's open items below. BASIC 65 works in the BASIC debugger since 2026-12-23 (Phase 35).
 
 2026-12-12: **the official ROM 920413 is there** (`~/.mimic/roms/mega65/official-920413.rom`, built by the user's request from C64 Forever's `c-65-19910828.rom` and the user's `920413.bdf`; named so that the ROM search does not pick it over the Open ROMs — start with `--rom mega65-rom=FILE`). First try, nothing changed for it: it boots to "BASIC 65 V920413" and READY., `RUN"*"` loads the demo "Shades 65" from a D81 in the internal drive (F011) and it runs with the right picture, no debugger needed. M7 is no longer blocked by the missing ROM.
 

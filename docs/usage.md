@@ -1109,7 +1109,10 @@ python tools/polydbg.py shell                  # interaktive Eingabe
 Maschine läuft; `capabilities` meldet mit `"type"`, ob sie es kann.
 
 Der BASIC-Debugger (`basic …`) arbeitet auf C64, VIC-20, PET, C16, Plus/4,
-C128 (dort auch im C64-Modus), auf dem Apple II+ und IIe mit Applesoft
+C128 und MEGA65 (auf beiden auch im C64-Modus; auf dem MEGA65 mit dem
+offiziellen ROM, das BASIC der Open ROMs kennt er nicht; die Variablen A
+bis Z erscheinen dort erst, wenn sie nicht null sind), auf dem Apple II+
+und IIe mit Applesoft
 (das Listing zeigt wie `LIST` ein Leerzeichen vor und hinter jedem
 Schlüsselwort; Integer BASIC des ersten Apple II noch nicht), auf dem
 TRS-80 Model I und III (Level II und Level I), auf MSX1/MSX2 mit einem
