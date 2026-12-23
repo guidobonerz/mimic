@@ -11,11 +11,13 @@
 //! speed. The real hypervisor (Hyppo) comes in a later milestone.
 //!
 //! **Timing.** The master clock is the 40.5 MHz of the CPU's full speed.
-//! A PAL frame is 312 raster lines of 2596 master clocks (49.997 Hz). The
-//! CIAs count at the C64's rate, 63 cycles a line (a 1 MHz cycle every 41
-//! or 42 master clocks); at 1 MHz the CPU runs on those cycles, at 2 MHz on
-//! twice as many, at 3.5 MHz on 227 a line, at 40.5 MHz on every master
-//! clock.
+//! A PAL frame is 312 raster lines of 2596 master clocks (49.997 Hz), an
+//! NTSC one 263 of 2574 (59.83 Hz). The CIAs count at the C64's rate, 63
+//! (NTSC 65) cycles a line; at 1 MHz the CPU runs on those cycles, at 2 MHz
+//! on twice as many, at 3.5 MHz on 221 (228) a line, at 40.5 MHz on every
+//! master clock. `--videoformat` is what the machine starts with; programs
+//! switch with `$D06F` bit 7, and the next frame has the new size
+//! ([`vic::Timing`]).
 //!
 //! Options: `roms`: "stub" ([`stub`]); `board`: "r1" to "r15", the model ID
 //! at `$D629` (default "r3", the MEGA65 R3); `rtc`: the clock's start,
@@ -84,23 +86,16 @@ pub const CPU_SPACE: MemSpaceId = MemSpaceId(0);
 pub const PHYS_SPACE: MemSpaceId = MemSpaceId(1);
 
 pub const MASTER_HZ: u32 = 40_500_000;
-pub const LINE_CLOCKS: u32 = 2596;
-pub const LINES: u32 = vic::LINES as u32;
-/// C64 cycles a raster line (1 MHz).
-const SLOW_PER_LINE: u32 = 63;
-/// C65 cycles a raster line (3.5 MHz).
-const C65_PER_LINE: u32 = 227;
 
-/// The picture: 720 × 576 (the PAL mode of the VIC-IV).
+/// The picture: 720 × 576 (PAL) or 720 × 480 (NTSC).
 pub const WIDTH: u32 = vic::WIDTH as u32;
-pub const HEIGHT: u32 = vic::HEIGHT as u32;
 
 pub fn entry() -> MachineEntry {
     MachineEntry {
         id: "mega65",
         name: "MEGA65",
         models: &["mega65"],
-        video_formats: &[],
+        video_formats: mimic_core::registry::PAL_NTSC,
         create: |config| Ok(Box::new(Mega65::new(config)?)),
     }
 }
@@ -200,12 +195,16 @@ pub struct Mega65 {
     /// Position in the raster line (master clocks) and the line.
     line_clock: u32,
     raster: u32,
+    /// The running frame's video standard.
+    timing: vic::Timing,
+    /// The standard the machine starts and resets with (`--videoformat`).
+    start_ntsc: bool,
     /// Phase accumulators of the 1, 2 and 3.5 MHz clocks.
     phase_slow: u32,
     phase_c128: u32,
     phase_c65: u32,
     fields: u64,
-    /// The picture (720 × 576).
+    /// The picture (its height is the timing's).
     fb: Vec<Rgb8>,
     /// Master clocks the CPU still waits for a DMA job.
     stall: u32,
@@ -276,8 +275,9 @@ impl Mega65 {
             8,
             DRIVE8,
             DRIVE_SPACE,
-            board::SID_HZ,
+            vic::PAL.slow_hz,
         )?;
+        let start_ntsc = config.video_format == Some(VideoStandard::Ntsc);
         let rom = load_rom(config)?;
         let mut m = Self {
             cpu: Cpu45gs02::new(),
@@ -293,12 +293,14 @@ impl Mega65 {
             clocks: 0,
             line_clock: 0,
             raster: 0,
+            timing: vic::PAL,
+            start_ntsc,
             phase_slow: 0,
             phase_c128: 0,
             phase_c65: 0,
             fields: 0,
             stall: 0,
-            fb: vec![Rgb8::default(); (WIDTH * HEIGHT) as usize],
+            fb: vec![Rgb8::default(); (WIDTH * vic::PAL.height) as usize],
             field_done_pending: false,
             rtc_host,
             basic: basic_dialects::cbm::CbmBasic::new(CPU_SPACE)
@@ -316,8 +318,33 @@ impl Mega65 {
         self.board = Board::new(&self.rom);
         self.board.rtc = rtc;
         self.board.model_id = self.model_id;
+        self.board.vic = vic::Vic::new(self.start_ntsc);
+        self.set_timing(self.start_ntsc);
         self.cpu = Cpu45gs02::new();
         self.reset_cpu();
+    }
+
+    /// The next frame's video standard (between frames, or the raster
+    /// starts again).
+    fn set_timing(&mut self, ntsc: bool) {
+        let t = vic::Timing::of(ntsc);
+        self.board.vic.lines = t.lines as u16;
+        if self.raster >= t.lines {
+            self.raster = 0;
+        }
+        self.board.set_slow_hz(t.slow_hz);
+        if let Some(d) = &mut self.drive {
+            d.set_crystal_ppm(0, t.slow_hz);
+        }
+        if t == self.timing {
+            return;
+        }
+        self.timing = t;
+        self.line_clock %= t.line_clocks;
+        self.phase_slow %= t.line_clocks;
+        self.phase_c128 %= t.line_clocks;
+        self.phase_c65 %= t.line_clocks;
+        self.fb = vec![Rgb8::default(); (WIDTH * t.height) as usize];
     }
 
     fn reset_cpu(&mut self) {
@@ -335,8 +362,8 @@ impl Mega65 {
         BeamPos {
             frame: self.fields,
             line: self.raster as u16,
-            cycle: (self.line_clock * SLOW_PER_LINE / LINE_CLOCKS) as u16,
-            hpos: (self.line_clock * WIDTH / LINE_CLOCKS) as u16,
+            cycle: (self.line_clock * self.timing.slow / self.timing.line_clocks) as u16,
+            hpos: (self.line_clock * WIDTH / self.timing.line_clocks) as u16,
         }
     }
 
@@ -344,13 +371,14 @@ impl Mega65 {
     /// ended.
     fn render_raster(&mut self, raster: u32) {
         let blink = self.fields & 16 == 0;
-        for phys in [2 * raster, 2 * raster + 1] {
-            let Some(y) = phys.checked_sub(u32::from(vic::FIRST_PHYSICAL)) else {
+        let first = u32::from(self.board.vic.row(raster as u16));
+        for row_nr in [first, first + 1] {
+            let Some(y) = row_nr.checked_sub(self.timing.first_row) else {
                 continue;
             };
-            if y < HEIGHT {
+            if y < self.timing.height {
                 let row = &mut self.fb[(y * WIDTH) as usize..((y + 1) * WIDTH) as usize];
-                let (ss, sd) = render::line(&self.board, y as u16, blink, row);
+                let (ss, sd) = render::line(&self.board, row_nr as u16, blink, row);
                 self.board.vic.collide(ss, sd);
             }
         }
@@ -358,7 +386,7 @@ impl Mega65 {
 
     /// Draw a whole field from the state now (after loading a state).
     fn render_field(&mut self) {
-        for raster in 0..LINES {
+        for raster in 0..self.timing.lines {
             self.render_raster(raster);
         }
     }
@@ -372,31 +400,36 @@ impl Mega65 {
         }
         let mut field = false;
         self.line_clock += 1;
-        if self.line_clock == LINE_CLOCKS {
+        if self.line_clock == self.timing.line_clocks {
             self.line_clock = 0;
             self.render_raster(self.raster);
             if self.ports.iter().any(Option::is_some) {
                 self.poll_ports();
             }
             self.raster += 1;
-            if self.raster == LINES {
+            if self.raster == self.timing.lines {
                 self.raster = 0;
                 self.fields += 1;
                 if let Some(p) = &mut self.printer {
                     p.printer.frame();
                 }
-                self.board.frame_end();
+                self.board
+                    .frame_end(self.timing.lines * self.timing.line_clocks);
                 self.board.cia1.tod_tick();
                 self.board.cia2.tod_tick();
                 self.board.storage.update_activity();
                 field = true;
+                if self.board.vic.ntsc() != self.timing.ntsc {
+                    self.set_timing(self.board.vic.ntsc());
+                }
             }
             self.board.vic.line(self.raster as u16);
         }
-        self.phase_slow += SLOW_PER_LINE;
-        let slow = self.phase_slow >= LINE_CLOCKS;
+        let line_clocks = self.timing.line_clocks;
+        self.phase_slow += self.timing.slow;
+        let slow = self.phase_slow >= line_clocks;
         if slow {
-            self.phase_slow -= LINE_CLOCKS;
+            self.phase_slow -= line_clocks;
             self.board.cia1.tick();
             self.board.cia2.tick();
             self.board.clock_sids();
@@ -404,14 +437,14 @@ impl Mega65 {
         }
         let step = |phase: &mut u32, per_line: u32| {
             *phase += per_line;
-            let due = *phase >= LINE_CLOCKS;
+            let due = *phase >= line_clocks;
             if due {
-                *phase -= LINE_CLOCKS;
+                *phase -= line_clocks;
             }
             due
         };
-        let c128 = step(&mut self.phase_c128, 2 * SLOW_PER_LINE);
-        let c65 = step(&mut self.phase_c65, C65_PER_LINE);
+        let c128 = step(&mut self.phase_c128, 2 * self.timing.slow);
+        let c65 = step(&mut self.phase_c65, self.timing.c65);
         let run = match self.cpu.speed() {
             Speed::Mhz40 => true,
             Speed::Mhz3_5 => c65,
@@ -434,11 +467,12 @@ impl Mega65 {
     /// CPU's own 2 or 3.5 MHz cycle when it runs at that speed, an input
     /// event (at least 1).
     fn clocks_to_event(&self) -> u32 {
-        let until = |phase: u32, per_line: u32| (LINE_CLOCKS - phase).div_ceil(per_line);
-        let mut k = (LINE_CLOCKS - self.line_clock).min(until(self.phase_slow, SLOW_PER_LINE));
+        let t = &self.timing;
+        let until = |phase: u32, per_line: u32| (t.line_clocks - phase).div_ceil(per_line);
+        let mut k = (t.line_clocks - self.line_clock).min(until(self.phase_slow, t.slow));
         match self.cpu.speed() {
-            Speed::Mhz2 => k = k.min(until(self.phase_c128, 2 * SLOW_PER_LINE)),
-            Speed::Mhz3_5 => k = k.min(until(self.phase_c65, C65_PER_LINE)),
+            Speed::Mhz2 => k = k.min(until(self.phase_c128, 2 * t.slow)),
+            Speed::Mhz3_5 => k = k.min(until(self.phase_c65, t.c65)),
             _ => {}
         }
         if let Some(at) = self.input.next_at() {
@@ -483,11 +517,12 @@ impl Mega65 {
         }
         self.clocks += u64::from(used);
         self.line_clock += used;
-        self.phase_slow += used * SLOW_PER_LINE;
+        let t = &self.timing;
+        self.phase_slow += used * t.slow;
         // These two cross the line length inside the window when the CPU
         // does not use them; the remainder is the same as clock by clock.
-        self.phase_c128 = (self.phase_c128 + used * 2 * SLOW_PER_LINE) % LINE_CLOCKS;
-        self.phase_c65 = (self.phase_c65 + used * C65_PER_LINE) % LINE_CLOCKS;
+        self.phase_c128 = (self.phase_c128 + used * 2 * t.slow) % t.line_clocks;
+        self.phase_c65 = (self.phase_c65 + used * t.c65) % t.line_clocks;
     }
 
     /// One CPU cycle, with the DMA job it may start and a change of speed.
@@ -636,8 +671,9 @@ impl Mega65 {
 }
 
 const STATE_TAG: [u8; 4] = *b"M65S";
-/// 2: the clock chip.
-const STATE_VERSION: u16 = 2;
+/// 2: the clock chip. 3: the running video standard, the VIC-IV's own
+/// coordinates in the position registers.
+const STATE_VERSION: u16 = 3;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -689,7 +725,8 @@ impl Machine for Mega65 {
             self.power_on();
         } else {
             let b = &mut self.board;
-            b.vic = vic::Vic::new();
+            b.vic = vic::Vic::new(self.start_ntsc);
+            b.vic.lines = self.timing.lines as u16;
             b.cia1.reset();
             b.cia2.reset();
             b.port_ddr = 0;
@@ -705,15 +742,19 @@ impl Machine for Mega65 {
     fn framebuffer(&self) -> FrameRef<'_> {
         FrameRef {
             width: WIDTH,
-            height: HEIGHT,
+            height: self.timing.height,
             pixels: PixelData::Rgb(&self.fb),
             luma_chroma: None,
             signal: SignalInfo {
                 pixel_clock_hz: 27_000_000,
                 active_pixels: WIDTH,
-                total_pixels: 864,
-                lines_per_field: 625,
-                standard: VideoStandard::Pal,
+                total_pixels: if self.timing.ntsc { 858 } else { 864 },
+                lines_per_field: if self.timing.ntsc { 525 } else { 625 },
+                standard: if self.timing.ntsc {
+                    VideoStandard::Ntsc
+                } else {
+                    VideoStandard::Pal
+                },
                 output: OutputType::Rgb,
                 field: FieldParity::Progressive,
             },
@@ -1116,6 +1157,7 @@ impl Machine for Mega65 {
             w.bool(self.hyper.transfer.is_some());
             w.u8(self.hyper.transfer.unwrap_or(0));
             w.u8(self.hyper.error);
+            w.bool(self.timing.ntsc);
             self.board.save(w);
             self.input.save(w);
             self.board.rtc.save(w);
@@ -1141,22 +1183,29 @@ impl Machine for Mega65 {
         let transfer = c.bool()?;
         let transfer_page = c.u8()?;
         let hyper_error = c.u8()?;
-        if line_clock >= LINE_CLOCKS
-            || raster >= LINES
-            || phase_slow >= LINE_CLOCKS
-            || phase_c128 >= LINE_CLOCKS
-            || phase_c65 >= LINE_CLOCKS
+        let ntsc = version >= 3 && c.bool()?;
+        let t = vic::Timing::of(ntsc);
+        if line_clock >= t.line_clocks
+            || raster >= t.lines
+            || phase_slow >= t.line_clocks
+            || phase_c128 >= t.line_clocks
+            || phase_c65 >= t.line_clocks
         {
             return Err(StateError::Invalid("MEGA65 timing"));
         }
         // The media stay outside the copy the state loads into.
         let media = self.board.storage.take_media();
         let mut board = self.board.clone();
+        board.vic.lines = t.lines as u16;
+        board.set_slow_hz(t.slow_hz);
         if let Err(e) = board.load(&mut c) {
             self.board.storage.put_media(media);
             return Err(e);
         }
         board.storage.put_media(media);
+        if version < 3 {
+            board.vic.from_visible_frame();
+        }
         let mut input = InputQueue::default();
         input.load(&mut c)?;
         if version >= 2 {
@@ -1164,8 +1213,17 @@ impl Machine for Mega65 {
         }
         let mut cpu = Cpu45gs02::new();
         cpu.load(&mut r)?;
+        if ntsc != self.timing.ntsc {
+            if let Some(d) = &mut self.drive {
+                d.set_crystal_ppm(0, t.slow_hz);
+            }
+        }
         if let Some(d) = &mut self.drive {
             d.load(&mut r)?;
+        }
+        if ntsc != self.timing.ntsc {
+            self.timing = t;
+            self.fb = vec![Rgb8::default(); (WIDTH * t.height) as usize];
         }
         self.clocks = clocks;
         self.line_clock = line_clock;

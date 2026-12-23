@@ -15,11 +15,22 @@
 //!
 //! **Coordinates.** The VIC-IV's position registers (top and bottom border
 //! `$D048`/`$D04A`, the text start `$D04C`/`$D04E`, the side border width
-//! `$D05C`) count here in the pixels and lines of the 720 × 576 visible
-//! PAL frame. The VIC-II/III display area is the middle 640 × 400: side
-//! borders of 40 pixels, a top border of 88 lines. (The guide gives the
-//! frame and these sizes, not the hardware's register values; those are
-//! to be read on a real MEGA65.)
+//! `$D05C`) count pixels of a line 800 wide and lines ("rows" here) from
+//! the start of the frame. The 640 pixels of the VIC-II/III display area
+//! start at 80; of the 800 the middle 720 are visible ([`VISIBLE_X`]; to a
+//! few pixels an assumption, the core's output starts late by its pipeline).
+//! Rows: 3 + (603 - 400) / 2 = 104 is the PAL display area's first, 504 the
+//! first below it; the visible frame starts at row 16. NTSC takes 506 in
+//! place of 603 and 2 × RASLINE0 off: 42 and 441 (one line short of 400),
+//! visible from row 0.
+//!
+//! **PAL and NTSC.** PALNTSC (`$D06F` bit 7) selects ([`Timing`]); a change
+//! of the bit also sets RASLINE0 (bits 5-0, the VIC-II raster a frame
+//! starts with) to 0 or 7 and SPRYADJ (`$D072`, added to the raster the
+//! sprites compare) to 0 or 24. So in NTSC the display area starts at
+//! raster 27, not 51 as in PAL, while sprites keep the C64's Y. The vertical
+//! positions follow with the next hot register write. The new frame timing
+//! starts with the next frame. VGAHDTV (bit 6) is stored only.
 //!
 //! **Hot registers.** With HOTREG (`$D05D` bit 7, set at reset) a write
 //! to `$D011`, `$D016`, `$D018`, `$D031` or the VIC bank bits of CIA 2
@@ -47,8 +58,9 @@
 //! registers.tex`: frame timing, hot registers, the memory pointers;
 //! `appendix-system-palette.tex`: colours 0–15), the register descriptions
 //! of the MEGA65 core (`@IO` lines of `viciv.vhdl`); the C65 system
-//! specification (VIC-III registers); the MEGA65 core's `viciv.vhdl` for the 2 pixels
-//! of H640.
+//! specification (VIC-III registers); the MEGA65 core's `viciv.vhdl` (the 2
+//! pixels of H640, the coordinates, what PALNTSC sets), `pixel_driver.vhdl`
+//! and `frame_generator.vhdl` (NTSC frame, cycles a line), read for facts.
 
 use mimic_core::frame::Rgb8;
 use mimic_core::{StateError, StateReader, StateWriter};
@@ -84,17 +96,70 @@ impl Personality {
     }
 }
 
-/// Raster lines of a PAL field (the VIC-II's count).
-pub const LINES: u16 = 312;
-/// The visible frame.
+/// The visible frame's width.
 pub const WIDTH: usize = 720;
-pub const HEIGHT: usize = 576;
-/// The VIC-II/III display area's left and top edge in the visible frame.
-pub const LEFT: u16 = 40;
-pub const TOP: u16 = 88;
-/// The physical line of the frame shown as the first visible line: VIC-II
-/// raster 51 (the C64's first display line) is the top edge.
-pub const FIRST_PHYSICAL: u16 = 2 * 51 - TOP;
+/// The position registers' pixels in a line, and the first visible one.
+pub const FULL_WIDTH: u16 = 800;
+pub const VISIBLE_X: u16 = 40;
+/// The VIC-II/III display area's left edge.
+pub const LEFT: u16 = 80;
+
+/// The frame of a video standard. Two physical lines make a raster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub ntsc: bool,
+    /// Master clocks (40.5 MHz) a raster.
+    pub line_clocks: u32,
+    /// Rasters a frame.
+    pub lines: u32,
+    /// CPU cycles a raster at 1 and at 3.5 MHz.
+    pub slow: u32,
+    pub c65: u32,
+    /// Visible lines, and the row of the first.
+    pub height: u32,
+    pub first_row: u32,
+    /// The 1 MHz clock (CIAs, SIDs, serial bus) in Hz.
+    pub slow_hz: u32,
+}
+
+/// 49.997 Hz (the core's lines are a little shorter: 863 pixel clocks, 625
+/// physical lines, 50.06 Hz).
+pub const PAL: Timing = Timing {
+    ntsc: false,
+    line_clocks: 2596,
+    lines: 312,
+    slow: 63,
+    c65: 221,
+    height: 576,
+    first_row: 16,
+    slow_hz: 63 * 312 * 50,
+};
+
+/// 526 physical lines of 858 pixel clocks at 27 MHz: 59.83 Hz.
+pub const NTSC: Timing = Timing {
+    ntsc: true,
+    line_clocks: 2574,
+    lines: 263,
+    slow: 65,
+    c65: 228,
+    height: 480,
+    first_row: 0,
+    slow_hz: 1_022_727,
+};
+
+/// What a switch to NTSC writes to RASLINE0 and SPRYADJ.
+const NTSC_RASLINE0: u8 = 7;
+const NTSC_SPRYADJ: u8 = 24;
+
+impl Timing {
+    pub fn of(ntsc: bool) -> Self {
+        if ntsc {
+            NTSC
+        } else {
+            PAL
+        }
+    }
+}
 
 /// The palette ROM: colours 0–15 (4 bits each, the guide's system palette).
 const ROM_PALETTE: [[u8; 3]; 16] = [
@@ -139,16 +204,12 @@ pub struct Vic {
     hot_pending: bool,
     /// CIA 2 port A as the VIC bank bits last saw it.
     pub cia2_pa: u8,
-}
-
-impl Default for Vic {
-    fn default() -> Self {
-        Self::new()
-    }
+    /// Rasters of the running frame ([`Timing::lines`]).
+    pub lines: u16,
 }
 
 impl Vic {
-    pub fn new() -> Self {
+    pub fn new(ntsc: bool) -> Self {
         let mut regs = [0; 0x80];
         // The hypervisor leaves the machine at full speed (FAST, VFAST).
         regs[0x31] = 0x40;
@@ -159,6 +220,10 @@ impl Vic {
         // Side border width; HOTREG on.
         regs[0x5c] = LEFT as u8;
         regs[0x5d] = 0x80;
+        if ntsc {
+            regs[0x6f] = 0x80 | NTSC_RASLINE0;
+            regs[0x72] = NTSC_SPRYADJ;
+        }
         let mut v = Self {
             regs,
             palette: [[[0; 256]; 3]; 4],
@@ -172,9 +237,22 @@ impl Vic {
             border_right: LEFT,
             hot_pending: false,
             cia2_pa: 0x03,
+            lines: Timing::of(ntsc).lines as u16,
         };
         v.hot();
         v
+    }
+
+    /// PALNTSC: NTSC is selected.
+    pub fn ntsc(&self) -> bool {
+        self.regs[0x6f] & 0x80 != 0
+    }
+
+    /// The row (as the position registers count) of the first of raster
+    /// `raster`'s two lines: rasters start with RASLINE0 at the top.
+    pub fn row(&self, raster: u16) -> u16 {
+        let first = u16::from(self.regs[0x6f] & 0x3f);
+        (2 * ((raster + self.lines - first) % self.lines) + 2) % (2 * self.lines)
     }
 
     /// The VIC asks for an interrupt.
@@ -226,13 +304,22 @@ impl Vic {
         let csel = r[0x16] & 0x08 != 0;
         let (xscl, yscl) = (u16::from(r[0x16] & 7), u16::from(r[0x11] & 7));
         let rows_off = if rsel { 0 } else { 8 };
-        self.set16(0x48, TOP + rows_off);
-        self.set16(0x4a, TOP + 400 - rows_off);
+        let display: u16 = if self.ntsc() { 506 } else { 603 };
+        let first = 2 * u16::from(r[0x6f] & 0x3f);
+        let single = (display - 400) / 2;
+        // At most 2 x 63 off: 56 - 126 wraps in 12 bits as the core's.
+        let top = (3 + single).wrapping_sub(first);
+        let bottom = (3 + display - single - 1).wrapping_sub(first);
+        self.set16(0x48, top.wrapping_add(rows_off));
+        self.set16(0x4a, bottom.wrapping_sub(rows_off));
         let side = self.reg16(0x5c);
         self.border_left = side + if csel { 0 } else { 14 };
         self.border_right = side + if csel { 0 } else { 17 };
-        self.set16(0x4c, LEFT + 2 * xscl - if h640 { 2 } else { 0 });
-        self.set16(0x4e, TOP - 6 + 2 * yscl);
+        self.set16(
+            0x4c,
+            (side + 2 * xscl).wrapping_sub(if h640 { 2 } else { 0 }),
+        );
+        self.set16(0x4e, top.wrapping_add(2 * yscl).wrapping_sub(6));
         self.regs[0x5b] = u8::from(!v400);
         let width: u16 = if h640 { 80 } else { 40 };
         self.regs[0x58] = width as u8;
@@ -289,9 +376,9 @@ impl Vic {
             0x19 => self.irq_flags | 0x70 | if self.irq() { 0x80 } else { 0 },
             0x1a => self.regs[0x1a] | 0xf0,
             0x2f => 0xff,
-            // The physical raster (two a VIC-II line).
-            0x52 => (2 * self.raster) as u8,
-            0x53 => (self.regs[0x53] & 0xf0) | ((2 * self.raster) >> 8) as u8 & 0x0f,
+            // The physical line (two a raster).
+            0x52 => self.row(self.raster) as u8,
+            0x53 => (self.regs[0x53] & 0xf0) | (self.row(self.raster) >> 8) as u8 & 0x0f,
             _ => self.regs[r],
         }
     }
@@ -356,6 +443,17 @@ impl Vic {
                 self.hot();
             }
             0x20..=0x2e if p == Personality::C64 => self.regs[r] = v & 0x0f,
+            0x6f => {
+                let changed = (self.regs[0x6f] ^ v) & 0xc0;
+                self.regs[0x6f] = v;
+                if changed & 0x80 != 0 {
+                    let first = if self.ntsc() { NTSC_RASLINE0 } else { 0 };
+                    self.regs[0x6f] = v & 0xc0 | first;
+                }
+                if changed != 0 {
+                    self.regs[0x72] = if self.ntsc() { NTSC_SPRYADJ } else { 0 };
+                }
+            }
             0x5d => {
                 let was = self.regs[0x5d] & 0x80 != 0;
                 self.regs[0x5d] = v;
@@ -427,8 +525,20 @@ impl Vic {
         w.u8(self.cia2_pa);
     }
 
+    /// States before version 3 counted the positions from the visible PAL
+    /// frame's corner.
+    pub fn from_visible_frame(&mut self) {
+        for (reg, d) in [(0x48, 16), (0x4a, 16), (0x4c, 40), (0x4e, 16), (0x5c, 40)] {
+            let v = self.reg16(reg).wrapping_add(d);
+            self.set16(reg, v);
+        }
+        self.border_left = self.border_left.saturating_add(40);
+        self.border_right = self.border_right.saturating_add(40);
+    }
+
     pub fn load(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
-        let mut v = Vic::new();
+        let mut v = Vic::new(false);
+        v.lines = self.lines;
         r.raw_into(&mut v.regs)?;
         for bank in &mut v.palette {
             for p in bank {
@@ -439,11 +549,11 @@ impl Vic {
             Personality::from_index(r.u8()?).ok_or(StateError::Invalid("VIC-IV personality"))?;
         v.key_prev = r.u8()?;
         v.c128_fast = r.bool()?;
-        v.raster = r.u16()? % LINES;
+        v.raster = r.u16()? % v.lines;
         v.raster_cmp = r.u16()? & 0x1ff;
         v.irq_flags = r.u8()? & 0x0f;
-        v.border_left = r.u16()?.min(WIDTH as u16);
-        v.border_right = r.u16()?.min(WIDTH as u16);
+        v.border_left = r.u16()?;
+        v.border_right = r.u16()?;
         v.hot_pending = r.bool()?;
         v.cia2_pa = r.u8()?;
         *self = v;

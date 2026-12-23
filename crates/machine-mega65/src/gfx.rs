@@ -21,7 +21,8 @@ use mimic_core::{GfxKind, GfxOptions, GfxView, GfxViewInfo};
 
 use crate::board::Board;
 use crate::render::{chardata, col8, line, ram};
-use crate::vic::{HEIGHT, WIDTH};
+use crate::vic::Timing;
+use crate::vic::{VISIBLE_X, WIDTH};
 use crate::{CPU_SPACE, PHYS_SPACE};
 
 pub fn views() -> Vec<GfxViewInfo> {
@@ -87,9 +88,14 @@ type Decoded = (
 
 fn screen(b: &Board) -> Decoded {
     let v = &b.vic;
-    let (top, bottom) = (v.reg16(0x48), v.reg16(0x4a).min(HEIGHT as u16));
-    let left = usize::from(v.border_left).min(WIDTH);
-    let right = WIDTH.saturating_sub(usize::from(v.border_right)).max(left);
+    let t = Timing::of(v.ntsc());
+    let rows = t.first_row as u16..(t.first_row + t.height) as u16;
+    let (top, bottom) = (v.reg16(0x48).max(rows.start), v.reg16(0x4a).min(rows.end));
+    let (left, right) = crate::render::sides(b);
+    let (left, right) = (
+        left - usize::from(VISIBLE_X),
+        right - usize::from(VISIBLE_X),
+    );
     let (w, h) = ((right - left) as u32, u32::from(bottom.saturating_sub(top)));
     let mut out = vec![Rgb8::default(); WIDTH];
     let mut pixels = Vec::with_capacity((w * h) as usize);

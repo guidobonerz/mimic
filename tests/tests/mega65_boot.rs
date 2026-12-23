@@ -332,7 +332,12 @@ fn official(options: &[(&str, &str)], disk: Option<Vec<u8>>) -> Box<dyn Machine>
         ..MachineConfig::default()
     };
     for (k, v) in options {
-        config.options.insert((*k).into(), (*v).into());
+        // Not an option of the machine, but part of its configuration.
+        if *k == "videoformat" {
+            config.video_format = mimic_core::frame::VideoStandard::from_arg(v).unwrap();
+        } else {
+            config.options.insert((*k).into(), (*v).into());
+        }
     }
     let mut m = mimic_machines::registry()
         .create("mega65", &config)
@@ -482,6 +487,34 @@ fn official_rom_loads_from_a_1541() {
     assert!(screen(m).contains("\"HELLO\""), "{}", screen(m));
     enter(m, "SCNCLR\nRUN \"HELLO\"\n", 0);
     assert!(run_until(m, "\nIEC OK", 500), "{}", screen(m));
+}
+
+/// BASIC 65 in NTSC: 480 lines a frame, the text at the top of the display
+/// area, a sprite at the C64's position; C64 mode; and the switch to PAL and
+/// back that the user guide's example makes with `$D06F`.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_runs_in_ntsc() {
+    let mut m = official(&[("videoformat", "ntsc")], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    assert_eq!(m.framebuffer().height, 480);
+    run(m, 5);
+    enter(m, "PRINT PEEK($D06F) AND 128;PEEK($D048);PEEK($D04A)\n", 20);
+    assert!(screen(m).contains("128  42  185"), "{}", screen(m));
+    snapshot(m, "mega65-ntsc.png");
+    enter(m, "POKE $D06F,PEEK($D06F) XOR 128\n", 20);
+    assert_eq!(m.framebuffer().height, 576);
+    enter(m, "PRINT PEEK($D06F) AND 128;PEEK($D048)\n", 20);
+    snapshot(m, "mega65-ntsc-to-pal.png");
+    enter(m, "POKE $D06F,PEEK($D06F) XOR 128\n", 20);
+    assert_eq!(m.framebuffer().height, 480);
+    snapshot(m, "mega65-ntsc-again.png");
+    enter(m, "GO64\n", 60);
+    enter(m, "Y\n", 0);
+    run(m, 200);
+    snapshot(m, "mega65-ntsc-c64.png");
+    assert_eq!(m.framebuffer().height, 480);
 }
 
 /// tools/mega65_hwdisk.py's disk (`EMU_M65_HWDISK=hw.d81`) run in mimic: it

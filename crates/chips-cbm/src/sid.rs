@@ -520,6 +520,11 @@ impl Sid {
         self.pot_in = pots;
     }
 
+    /// The machine's φ2 changed (a MEGA65 switched between PAL and NTSC).
+    pub fn set_clock_hz(&mut self, clock_hz: u32) {
+        self.clock_hz = clock_hz;
+    }
+
     /// One φ2 cycle; returns the mixed output sample (≈ 16-bit range).
     pub fn clock(&mut self) -> i32 {
         self.pot_cycle += 1;

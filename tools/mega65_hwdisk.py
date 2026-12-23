@@ -625,9 +625,11 @@ def decode(path):
     t = struct.unpack_from(f"<{total}I", raw, R_TIME)
     frame = t[-1] / 10
     out.append(("microseconds a frame (CIA)", f"{frame:.1f}"))
-    # CPU cycles in a CIA cycle, by what a PAL frame has of both: 312 lines
-    # of 2596 (40.5 MHz) or 227 (3.5 MHz) CPU cycles, as mimic counts them.
-    per_us = {"40 MHz": 312 * 2596 / frame, "3.5 MHz": 312 * 227 / frame, "1 MHz": 1.0}
+    # CPU cycles in a CIA cycle, by what a frame has of both: 312 lines of
+    # 2596 (40.5 MHz) or 221 (3.5 MHz) CPU cycles in PAL, 263 of 2574 or 228
+    # in NTSC, as mimic counts them.
+    lines, fast, c65 = (263, 2574, 228) if regs[0x6F] & 0x80 else (312, 2596, 221)
+    per_us = {"40 MHz": lines * fast / frame, "3.5 MHz": lines * c65 / frame, "1 MHz": 1.0}
     for i, speed in enumerate(SPEEDS):
         empty = t[i * len(TESTS)]
         out.append((f"{speed}: empty loop", f"{empty * per_us[speed] / LOOPS:.2f}"))

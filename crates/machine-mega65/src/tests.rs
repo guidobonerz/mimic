@@ -4,6 +4,8 @@
 use super::*;
 use crate::vic::Personality;
 
+const LINES: u32 = vic::PAL.lines;
+
 fn stub() -> Mega65 {
     let mut config = MachineConfig::default();
     config.options.insert("roms".into(), "stub".into());
@@ -43,7 +45,132 @@ fn fields_are_50_hz_of_the_master_clock() {
     frames(&mut m, 1);
     let start = m.now().0;
     frames(&mut m, 10);
-    assert_eq!((m.now().0 - start) / 10, u64::from(LINE_CLOCKS * LINES));
+    assert_eq!((m.now().0 - start) / 10, u64::from(2596 * LINES));
+}
+
+fn stub_ntsc() -> Mega65 {
+    let mut config = MachineConfig {
+        video_format: Some(VideoStandard::Ntsc),
+        ..Default::default()
+    };
+    config.options.insert("roms".into(), "stub".into());
+    Mega65::new(&config).unwrap()
+}
+
+/// Master clocks of the next field.
+fn field_clocks(m: &mut Mega65) -> u64 {
+    let start = m.now().0;
+    frames(m, 1);
+    m.now().0 - start
+}
+
+#[test]
+fn ntsc_has_its_own_frame() {
+    let mut m = stub_ntsc();
+    frames(&mut m, 1);
+    assert_eq!(field_clocks(&mut m), 263 * 2574);
+    let f = m.framebuffer();
+    assert_eq!((f.width, f.height), (720, 480));
+    assert_eq!(f.signal.standard, VideoStandard::Ntsc);
+    let v = &m.board.vic;
+    assert_eq!((v.regs[0x6f], v.regs[0x72]), (0x87, 24));
+    // The display area is a line short of 400, its first raster 27.
+    assert_eq!((v.reg16(0x48), v.reg16(0x4a)), (42, 441));
+    assert_eq!(v.reg16(0x4e), 42, "YSCROLL 3");
+    assert_eq!((v.row(27), v.row(6)), (42, 0));
+    // The reset button keeps the standard.
+    m.reset(ResetKind::Soft);
+    frames(&mut m, 1);
+    assert_eq!(m.framebuffer().height, 480);
+}
+
+#[test]
+fn every_visible_line_of_both_standards_is_drawn_once() {
+    for t in [vic::PAL, vic::NTSC] {
+        let mut v = vic::Vic::new(t.ntsc);
+        v.lines = t.lines as u16;
+        let mut rows: Vec<u16> = (0..t.lines as u16)
+            .flat_map(|r| [v.row(r), v.row(r) + 1])
+            .collect();
+        rows.sort_unstable();
+        assert!(rows.iter().copied().eq(0..2 * t.lines as u16));
+        assert!(t.first_row + t.height <= 2 * t.lines);
+    }
+}
+
+#[test]
+fn palntsc_switches_with_the_next_frame() {
+    let mut m = stub();
+    frames(&mut m, 2);
+    m.board.vic.personality = Personality::Mega65;
+    m.board.write(cpu(0xd06f), 0x80);
+    assert_eq!(m.board.peek(cpu(0xd06f)), 0x87, "RASLINE0 follows");
+    assert_eq!(m.framebuffer().height, 576, "the running frame stays");
+    assert_eq!(field_clocks(&mut m), 312 * 2596);
+    assert_eq!(field_clocks(&mut m), 263 * 2574);
+    assert_eq!(m.framebuffer().height, 480);
+    // The vertical positions wait for a hot register.
+    assert_eq!(m.board.vic.reg16(0x48), 104);
+    m.board.write(cpu(0xd011), 0x1b);
+    assert_eq!(m.board.vic.reg16(0x48), 42);
+    // A state goes into a machine that runs the other standard.
+    let state = m.save_state();
+    let mut n = stub();
+    n.load_state(&state).unwrap();
+    assert_eq!(n.framebuffer().height, 480);
+    frames(&mut m, 3);
+    frames(&mut n, 3);
+    assert_eq!((m.now(), m.cpu.clone()), (n.now(), n.cpu.clone()));
+    assert_eq!(m.save_state(), n.save_state());
+    // And back.
+    n.board.write(cpu(0xd06f), 0x00);
+    frames(&mut n, 1);
+    assert_eq!(field_clocks(&mut n), 312 * 2596);
+    assert_eq!(n.framebuffer().height, 576);
+    assert_eq!(n.board.vic.regs[0x72], 0);
+}
+
+#[test]
+fn ntsc_sprites_keep_the_c64s_y() {
+    let mut m = stub_ntsc();
+    let b = &mut m.board;
+    b.vic.regs[0x20] = 0;
+    b.vic.regs[0x21] = 6;
+    b.vic.regs[0x15] = 1;
+    b.vic.regs[0x00] = 24;
+    b.vic.regs[0x01] = 50;
+    b.vic.regs[0x27] = 1;
+    b.vic.regs[0x11] = 0x1b;
+    b.vic.regs[0x6c..0x6f].copy_from_slice(&[0x00, 0x30, 0]);
+    b.chip[0x3000] = 0x80;
+    b.chip[0x2000] = 0x80;
+    let mut out = vec![Rgb8::default(); 720];
+    let mut lit = Vec::new();
+    for row in 0..480 {
+        render::line(&m.board, row, true, &mut out);
+        if out[40] == rom_colour(1) {
+            lit.push(row);
+        }
+    }
+    assert_eq!(lit, [42, 43], "the display area's first two lines");
+}
+
+#[test]
+fn old_states_positions_move_to_the_vics_coordinates() {
+    let mut v = vic::Vic::new(false);
+    for (reg, old) in [
+        (0x48, 88u16),
+        (0x4a, 488),
+        (0x4c, 40),
+        (0x4e, 88),
+        (0x5c, 40),
+    ] {
+        v.regs[reg] = old as u8;
+        v.regs[reg + 1] = (v.regs[reg + 1] & 0xf0) | (old >> 8) as u8;
+    }
+    (v.border_left, v.border_right) = (40, 40);
+    v.from_visible_frame();
+    assert_eq!(v, vic::Vic::new(false));
 }
 
 #[test]
@@ -200,8 +327,8 @@ fn cpu_cycles_a_frame_follow_the_speed() {
         n + 1
     };
     assert_eq!(per_field(Speed::Mhz1), u64::from(63 * LINES));
-    assert_eq!(per_field(Speed::Mhz3_5), u64::from(227 * LINES));
-    assert_eq!(per_field(Speed::Mhz40), u64::from(LINE_CLOCKS * LINES));
+    assert_eq!(per_field(Speed::Mhz3_5), u64::from(221 * LINES));
+    assert_eq!(per_field(Speed::Mhz40), u64::from(2596 * LINES));
 }
 
 #[test]
@@ -397,23 +524,23 @@ fn video() -> Mega65 {
 /// Render visible line `y`.
 fn render_line(m: &Mega65, y: u16) -> Vec<Rgb8> {
     let mut out = vec![Rgb8::default(); vic::WIDTH];
-    render::line(&m.board, y, true, &mut out);
+    render::line(&m.board, y + 16, true, &mut out);
     out
 }
 
 fn rom_colour(i: usize) -> Rgb8 {
-    vic::Vic::new().colours(0)[i]
+    vic::Vic::new(false).colours(0)[i]
 }
 
 #[test]
 fn hot_registers_set_the_display_geometry() {
     let mut m = video();
     let v = &m.board.vic;
-    assert_eq!((v.reg16(0x48), v.reg16(0x4a)), (88, 488));
-    assert_eq!((v.border_left, v.border_right), (40, 40));
+    assert_eq!((v.reg16(0x48), v.reg16(0x4a)), (104, 504));
+    assert_eq!((v.border_left, v.border_right), (80, 80));
     assert_eq!(
         (v.reg16(0x4c), v.reg16(0x4e)),
-        (40, 88),
+        (80, 104),
         "XSCROLL 0, YSCROLL 3"
     );
     assert_eq!((v.regs[0x58], v.regs[0x5e], v.regs[0x7b]), (40, 40, 24));
@@ -423,13 +550,13 @@ fn hot_registers_set_the_display_geometry() {
     m.board.write(cpu(0xd011), 0x13);
     m.board.write(cpu(0xd016), 0xc0);
     let v = &m.board.vic;
-    assert_eq!((v.reg16(0x48), v.reg16(0x4a)), (96, 480));
-    assert_eq!((v.border_left, v.border_right), (54, 57));
+    assert_eq!((v.reg16(0x48), v.reg16(0x4a)), (112, 496));
+    assert_eq!((v.border_left, v.border_right), (94, 97));
     // H640 and V400: 80 columns, 50 rows.
     m.board.write(cpu(0xd031), 0x88);
     let v = &m.board.vic;
     assert_eq!((v.regs[0x58], v.regs[0x5e], v.regs[0x7b]), (80, 80, 49));
-    assert_eq!(v.reg16(0x4c), 38, "2 pixels left with XSCROLL 0");
+    assert_eq!(v.reg16(0x4c), 78, "2 pixels left with XSCROLL 0");
     // HOTREG clear: no update until it is set again.
     m.board.write(cpu(0xd05d), 0x00);
     m.board.write(cpu(0xd018), 0x25);
@@ -562,7 +689,7 @@ fn sprites_position_expand_priority_and_collide() {
     b.colour[0] = 1;
     b.vic.regs[0x1b] = 1;
     let mut out = vec![Rgb8::default(); vic::WIDTH];
-    let (ss, sd) = render::line(&m.board, 88, true, &mut out);
+    let (ss, sd) = render::line(&m.board, 104, true, &mut out);
     assert_eq!(out[40], rom_colour(1));
     assert_eq!(out[42], rom_colour(2));
     assert_eq!((ss, sd), (0, 1));
@@ -664,13 +791,13 @@ fn viciv_sprites_16_colours_sizes_tiles_and_native_pixels() {
     m.board.vic.regs[0x4d] = 0x20;
     let l = render_line(&m, 88);
     assert_eq!([72, 74, 104].map(|x| red(&l, x)), [1, 2, 1]);
-    // Physical pixels and lines: twice the coordinates.
+    // Physical pixels and lines: the counters of the whole frame.
     let r = &mut m.board.vic.regs;
     r[0x4d] = 0;
     r[0x54] |= 0x10;
     r[0x76] = 2;
-    r[0x02] = 48;
-    r[0x03] = 100;
+    r[0x02] = 79;
+    r[0x03] = 104;
     let l = render_line(&m, 88);
     assert_eq!([40, 41, 43, 55].map(|x| red(&l, x)), [1, 2, 3, 4]);
     assert_eq!(red(&render_line(&m, 89), 40), 5);
@@ -881,7 +1008,7 @@ fn four_sids_mix_to_left_and_right() {
     b.write(cpu(0xd440 + 24), 0x0f);
     b.write(cpu(0xd440 + 4), 0x21);
     b.samples.clear();
-    for _ in 0..board::SID_HZ / 10 {
+    for _ in 0..vic::PAL.slow_hz / 10 {
         b.clock_sids();
     }
     let (mut l, mut r) = (0i64, 0i64);

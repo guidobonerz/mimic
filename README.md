@@ -149,7 +149,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | TI-99/4A | real ROMs (`ti99_boot`, 5 tests); BASIC debugger gate on TI BASIC (`basic_debug`) | title screen, menu, TI BASIC computes; Parsec from its C/G dumps; SAVE/OLD on cassette (WAV) and on disk (TI disk controller); Parsec talks through the Speech Synthesizer | 🟡 | speech excitation by ear against hardware, GROM/VDP access timing, inverted (379) banking |
 | Game Boy (DMG, Pocket) | blargg's `cpu_instrs`, `instr_timing`, `mem_timing`, `halt_bug`, `dmg_sound`, `oam_bug`; dmg-acid2; the mooneye suite (`gameboy_tests`) | 11/11, 8/8, 9/12, 3/8; dmg-acid2 identical to its reference; mooneye 94/94 on both models | 🟡 | the wave RAM while its channel plays; the object table's corruption bug; no Color |
 | BBC Micro B / B+ / B+ 128 / Master 128 | real ROMs (`bbc_boot`, 19 tests); BASIC debugger gate (`basic_debug`) | all four boot to BASIC; mode 7 against its reference picture; SAVE/LOAD on tape (UEF), on DFS discs (8271, 1770) and ADFS; SHIFT+BREAK boots a disc; the Master's clock, shadow RAM and keypad | 🟡 | no commercial discs or tapes tried; Tube, Econet, ADC missing |
-| MEGA65 | Open ROMs 2021-08-24 and the official ROM 920413 (`mega65_boot`, 8 tests); BASIC debugger gate on BASIC 65 (`basic_debug`), own 45GS02 tests, Dormann | start screen against its reference, typing, LIST/RUN, LOAD from a true 1541; BASIC 65 with D81, graphics and printer, GO64; Dormann passes on the 45GS02 | 🟡 | the hypervisor not tried yet; not compared with real hardware; timing approximate |
+| MEGA65 | Open ROMs 2021-08-24 and the official ROM 920413 (`mega65_boot`, 9 tests); BASIC debugger gate on BASIC 65 (`basic_debug`), own 45GS02 tests, Dormann | start screen against its reference, typing, LIST/RUN, LOAD from a true 1541; BASIC 65 with D81, graphics and printer, GO64; Dormann passes on the 45GS02 | 🟡 | the hypervisor not tried yet; not compared with real hardware; timing approximate |
 | Colour Genie, CPC Plus, Atari ST, KIM-1 | – | – | ⚪ | planned phases |
 
 ### Drives, devices and frontends
@@ -267,7 +267,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | TMS9918A/TMS9929A VDP | `chips-ti` | ColecoVision, TI-99/4A | 80 % (VRAM access timing, reference pictures open) |
 | SN76489 | `chips-ti` | ColecoVision, TI-99/4A, BBC Micro | 90 % |
 | Video ULA, SAA5050 teletext | `chips-acorn` | BBC Micro | 85 % (SAA5050 checked against its data sheet; ULA timing at character level) |
-| VIC-IV, DMAgic (MEGA65) | `machine-mega65` | MEGA65 | 60 % (position registers in visible-frame coordinates, to be compared with hardware; no NTSC, line-precise splits) |
+| VIC-IV, DMAgic (MEGA65) | `machine-mega65` | MEGA65 | 65 % (PAL and NTSC; not compared with hardware; line-precise splits) |
 | Intel 8271 FDC, MC146818 clock | `chips-acorn` | BBC Micro, Master | 75 % (8271 at sector level, non-DMA; no clock alarm interrupt) |
 | TMS9901 systems interface | `chips-ti` | TI-99/4A | 85 % |
 | TMC0430 GROM | `chips-ti` | TI-99/4A | 85 % (no access wait states beyond the multiplexer's) |

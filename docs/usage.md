@@ -150,7 +150,7 @@ Programm statt der echten ROMs, nur für Tests.
 | `msx` | MSX | `msx1` (Standard), `msx2` (V9938 mit 128 KB VRAM, Memory Mapper, Sub-ROM, Uhr) (`--videoformat`: ohne Angabe nach dem BIOS, Byte $002B: 50 oder 60 Hz; MSX1 `ntsc` TMS9918A, `pal` TMS9929A) |
 | `kc85` | Robotron KC85 | `4` (Standard: KC85/4, CAOS 4.2), `2` (KC85/2, HC900-CAOS, ohne BASIC-ROM), `3` (KC85/3, CAOS 3.1), `5` (KC85/5, CAOS 4.4, 256 KB RAM) |
 | `ti99` | TI-99/4A | – (`--videoformat`: `ntsc` Standard, TMS9918A; `pal` TMS9929A) |
-| `mega65` | MEGA65 | – (Direktstart des ROMs, 40,5 MHz; PAL) |
+| `mega65` | MEGA65 | – (Direktstart des ROMs, 40,5 MHz; `--videoformat pal` oder `ntsc`, im Betrieb umschaltbar über `$D06F` Bit 7) |
 | `bbc` | Acorn BBC Micro | `b` (Standard: Model B, 32 KB, 8271), `bplus` (B+: 64 KB mit Shadow- und Private-RAM, 1770), `bplus128` (B+ 128: dazu Sideways-RAM in den Bänken 0, 1, 12, 13), `master` (Master 128: 65SC12, MOS 3.20, ADFS, CMOS-RAM und Uhr) |
 | `nes` | Nintendo Entertainment System / Famicom | – (`--videoformat`: `ntsc` Standard, 2C02; `pal` 2C07) |
 | `snes` | Super Nintendo / Super Famicom | – (`--videoformat`: `ntsc` Standard, `pal`) |

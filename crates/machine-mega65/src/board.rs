@@ -36,13 +36,11 @@ use crate::rtc;
 use cpu_45gs02::{Speed, ADDR_MASK, UNMAPPED};
 use mimic_core::{StateError, StateReader, StateWriter};
 
-use crate::vic::{Personality, Vic};
+use crate::vic::{self, Personality, Vic};
 
 pub const CHIP_RAM: usize = 0x6_0000;
 /// A page of [`Board`]'s read table that is not plain memory.
 const NO_PAGE: u32 = u32::MAX;
-/// The SIDs' clock: 63 cycles a line, 312 lines, 50 fields a second.
-pub const SID_HZ: u32 = 63 * 312 * 50;
 
 /// The pot lines the SIDs see: CIA 1 PA6 switches control port 1's
 /// POTX/POTY to them, PA7 port 2's (as on the C64).
@@ -138,12 +136,13 @@ impl Board {
             port_ddr: 0,
             port_data: 0,
             force_fast: false,
-            vic: Vic::new(),
+            vic: Vic::new(false),
             cia1: Cia::new(CiaModel::Mos6526A),
             cia2: Cia::new(CiaModel::Mos6526A),
-            sids: std::array::from_fn(|_| Sid::new(SidModel::Mos6581, SID_HZ)),
-            audio: [0, 1]
-                .map(|_| Decimator::new(SID_HZ, mimic_core::SAMPLE_RATE).expect("valid rates")),
+            sids: std::array::from_fn(|_| Sid::new(SidModel::Mos6581, vic::PAL.slow_hz)),
+            audio: [0, 1].map(|_| {
+                Decimator::new(vic::PAL.slow_hz, mimic_core::SAMPLE_RATE).expect("valid rates")
+            }),
             samples: Vec::new(),
             keyboard: Keyboard::default(),
             port_lines: [0; 2],
@@ -244,6 +243,15 @@ impl Board {
         }
     }
 
+    /// The 1 MHz clock changed with the video standard.
+    pub fn set_slow_hz(&mut self, hz: u32) {
+        for s in &mut self.sids {
+            s.set_clock_hz(hz);
+        }
+        self.audio =
+            [(); 2].map(|_| Decimator::new(hz, mimic_core::SAMPLE_RATE).expect("valid rates"));
+    }
+
     /// The multiplier and divider (`$D770`–`$D777` in, the outputs always
     /// up to date): MULTOUT (`$D778`, 64 bits) = A × B unsigned, DIVOUT
     /// (`$D768`, 64 bits) = A / B with 32 bits of fraction below the whole
@@ -267,9 +275,9 @@ impl Board {
     /// video frames", the `@IO` line of the MEGA65 core's `gs4510.vhdl`)
     /// goes up by one and wraps at 256. Programs wait for it to change to
     /// pass a frame. It lives in `devices`, so the savestate keeps it.
-    pub fn frame_end(&mut self) {
+    pub fn frame_end(&mut self, clocks: u32) {
         self.devices[0x1fa] = self.devices[0x1fa].wrapping_add(1);
-        self.rtc.advance(crate::LINES * crate::LINE_CLOCKS);
+        self.rtc.advance(clocks);
     }
 
     /// The MEGA65 devices' registers read (`$D600`–`$D7FF`).

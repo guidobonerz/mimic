@@ -1,5 +1,4 @@
-//! The VIC-IV's picture, one visible line (of the 720 × 576 PAL frame) at a
-//! time from the registers of [`crate::vic`] and the memory as it is when
+//! The VIC-IV's picture, one physical line (720 visible pixels) at a time from the registers of [`crate::vic`] and the memory as it is when
 //! the line is drawn (raster splits work at line precision).
 //!
 //! **A line.** Outside the top/bottom border positions (`$D048`, `$D04A`)
@@ -45,16 +44,19 @@
 //! physical lines (SPRENV400 `$D076`, Y bits 8 and 9 in `$D077`/`$D078`);
 //! for all of them physical pixels (SPRH640 `$D054` bit 4, X bit 9 in
 //! `$D05F`) and 16-bit pointers to any 64 bytes (SPRPTR16 `$D06E` bit 7).
-//! In H640 and V400 a position is twice the VIC-II's (an assumption).
+//! SPRYADJ (`$D072`) and RASLINE0 are added to the raster the sprites
+//! compare. SPRENV400 compares the row of the frame (the display area's
+//! first is 104 in PAL, 42 in NTSC), SPRH640 the pixel of the line less one
+//! (its left edge is 79): from the counters of the core's `viciv.vhdl`, the
+//! H640 one to a pixel (the pipeline's delay was not followed).
 //!
 //! **Bitplanes** (VIC-III, `$D031` bit 4): see [`bitplanes`] (the C65
 //! specification's "BitPlane mode" and "Display Address Translator").
 //!
 //! Not yet: sprites that modify the bitplanes (SPRBPMEN without 16
-//! colours), SPRYADJ, bitplane attributes, 16-colour bitplanes, H1280, the DAT ports at `$D040`–`$D047`,
+//! colours), bitplane attributes, 16-colour bitplanes, H1280, the DAT ports at `$D040`–`$D047`,
 //! the raster rewrite buffer beyond GOTOX,
-//! alpha blending, CHRXSCL/CHRYSCL other than the hot registers' values,
-//! NTSC.
+//! alpha blending, CHRXSCL/CHRYSCL other than the hot registers' values.
 //!
 //! Sources: the MEGA65 user guide, `appendix-viciv-registers.tex` (the
 //! super-extended attribute mode's bit fields, full-colour and nibble
@@ -66,7 +68,10 @@
 use mimic_core::frame::Rgb8;
 
 use crate::board::{Board, CHIP_RAM};
-use crate::vic::{Personality, FIRST_PHYSICAL, LEFT, WIDTH};
+use crate::vic::{Personality, FULL_WIDTH, LEFT, VISIBLE_X, WIDTH};
+
+/// The first visible pixel as the position registers count.
+const X0: usize = VISIBLE_X as usize;
 
 /// A byte of chip RAM by its 28-bit address (wrapping in chip RAM).
 pub(crate) fn ram(b: &Board, a: u32) -> u8 {
@@ -92,7 +97,15 @@ pub(crate) fn col8(b: &Board, c: u8) -> u8 {
     }
 }
 
-/// Draw visible line `y` into `out` (720 pixels). `blink`: blinking
+/// The side borders' inner edges, within the visible pixels.
+pub(crate) fn sides(b: &Board) -> (usize, usize) {
+    let end = X0 + WIDTH;
+    let left = usize::from(b.vic.border_left).clamp(X0, end);
+    let right = usize::from(FULL_WIDTH).saturating_sub(usize::from(b.vic.border_right));
+    (left, right.clamp(left, end))
+}
+
+/// Draw row `y` (as the position registers count) into `out` (720 pixels). `blink`: blinking
 /// characters are shown now. Returns the sprite–sprite and sprite–data
 /// collision bits of the line.
 pub fn line(b: &Board, y: u16, blink: bool, out: &mut [Rgb8]) -> (u8, u8) {
@@ -105,10 +118,9 @@ pub fn line(b: &Board, y: u16, blink: bool, out: &mut [Rgb8]) -> (u8, u8) {
     if r[0x11] & 0x10 == 0 || y < top || y >= bottom {
         return (0, 0);
     }
-    let left = usize::from(v.border_left).min(WIDTH);
-    let right = WIDTH.saturating_sub(usize::from(v.border_right)).max(left);
+    let (left, right) = sides(b);
     let bg = col8(b, r[0x21]);
-    out[left..right].fill(colours[usize::from(bg)]);
+    out[left - X0..right - X0].fill(colours[usize::from(bg)]);
     let mut fg = [false; WIDTH];
     if r[0x31] & 0x10 != 0 {
         bitplanes(b, y, out, &mut fg, (left, right), &colours);
@@ -298,8 +310,8 @@ fn text(
                 for k in 0..px_w {
                     let xx = x + i * px_w + k;
                     if (left..right).contains(&xx) {
-                        out[xx] = rgb;
-                        fg[xx] = front[i];
+                        out[xx - X0] = rgb;
+                        fg[xx - X0] = front[i];
                     }
                 }
             }
@@ -378,8 +390,8 @@ fn bitplanes(
             for k in 0..px_w {
                 let xx = textx + (cx as usize * 8 + i) * px_w + k;
                 if (left..right).contains(&xx) {
-                    out[xx] = rgb;
-                    fg[xx] = bytes[2] >> (7 - i) & 1 != 0;
+                    out[xx - X0] = rgb;
+                    fg[xx - X0] = bytes[2] >> (7 - i) & 1 != 0;
                 }
             }
         }
@@ -400,7 +412,7 @@ fn sprites(
     if enabled == 0 {
         return (0, 0);
     }
-    let physical = y + FIRST_PHYSICAL;
+    let raster = y / 2 + u16::from(r[0x6f] & 0x3f) + u16::from(r[0x72]);
     let bank = u32::from(3 - (b.vic.cia2_pa & 3)) * 0x4000;
     let pointers = u32::from(r[0x6c]) | u32::from(r[0x6d]) << 8 | u32::from(r[0x6e] & 0x7f) << 16;
     let ptr16 = r[0x6e] & 0x80 != 0;
@@ -422,9 +434,9 @@ fn sprites(
         let d = if on(0x76) {
             // SPRENV400: positions and rows count physical lines.
             let sy = sy | u16::from(on(0x77)) << 8 | u16::from(on(0x78)) << 9;
-            physical.wrapping_sub(sy + 2) & 0x3ff
+            y.wrapping_sub(sy) & 0x3ff
         } else {
-            (physical / 2).wrapping_sub(sy + 1) & 0xff
+            raster.wrapping_sub(sy + 2) & 0xff
         };
         let srow = if on(0x17) { d / 2 } else { d };
         let height = if on(0x55) { u16::from(r[0x56]) } else { 21 };
@@ -450,7 +462,7 @@ fn sprites(
         let sx = i32::from(r[2 * s]) | i32::from(on(0x10)) << 8;
         let (x0, unit) = if h640 {
             let sx = sx | i32::from(on(0x5f)) << 9;
-            (i32::from(LEFT) + sx - 48, 1)
+            (sx + 1, 1)
         } else {
             (i32::from(LEFT) + 2 * (sx - 24), 2)
         };
@@ -485,7 +497,7 @@ fn sprites(
             let Some(c) = pixel(((xx - x0) / scale) as u32) else {
                 continue;
             };
-            let xx = xx as usize;
+            let xx = xx as usize - X0;
             if owner[xx] != 0 {
                 ss |= owner[xx] | bit;
             }
