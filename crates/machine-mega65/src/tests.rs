@@ -1271,7 +1271,7 @@ fn joysticks_on_cia1_and_paddles_on_the_sids() {
     b.write(cpu(0xdc02), 0xff);
     b.write(cpu(0xdc00), 0x40);
     for _ in 0..1024 {
-        b.clock_sids();
+        b.clock_audio();
     }
     assert_eq!(b.read(cpu(0xd419)), 0);
     assert_eq!(b.read(cpu(0xd41a)), 0xff);
@@ -1295,20 +1295,196 @@ fn four_sids_mix_to_left_and_right() {
     b.write(cpu(0xd440 + 4), 0x21);
     b.samples.clear();
     for _ in 0..vic::PAL.slow_hz / 10 {
-        b.clock_sids();
+        b.clock_audio();
     }
     let (mut l, mut r) = (0i64, 0i64);
     for pair in b.samples.chunks(2) {
         l += i64::from(pair[0]).abs();
         r += i64::from(pair[1]).abs();
     }
-    assert!(l > 100 * r.max(1), "left {l}, right {r}");
+    // The hypervisor's mixer setting: $BEBE of the own side, $4040 of the
+    // other.
+    let share = r as f64 / l as f64;
+    assert!(
+        (share - 0x4040 as f64 / 0xbebe as f64).abs() < 0.01,
+        "{share}"
+    );
     // $D440 mirrors at $D4C0; $D63C selects the 8580 per SID.
     assert_eq!(b.peek(cpu(0xd4c0 + 1)), b.peek(cpu(0xd440 + 1)));
     b.write(cpu(0xd63c), 0x04);
     assert_eq!(b.sids[2].model(), chips_cbm::sid::SidModel::Mos8580);
     assert_eq!(b.sids[0].model(), chips_cbm::sid::SidModel::Mos6581);
     assert_eq!(m.audio(&mut Vec::new()).channels, 2);
+}
+
+/// A machine at 40 MHz with channel `ch` set up: control, loop address and
+/// address `$4_0000`, `n` bytes, a sample every 1 MHz cycle or two, volume
+/// `$80`, digital audio on.
+fn audio_channel(ch: u16, control: u8, data: &[u8]) -> Mega65 {
+    let mut m = video();
+    m.board.chip[0x4_0000..0x4_0000 + data.len()].copy_from_slice(data);
+    let b = &mut m.board;
+    b.force_fast = true;
+    let r = 0xd720 + 0x10 * ch;
+    let end = data.len() as u16;
+    for (i, v) in [
+        (1, 0),
+        (2, 0),
+        (3, 4), // the loop address
+        (4, 0),
+        (5, 0),
+        (6, 4), // every 64 clocks
+        (7, end as u8),
+        (8, (end >> 8) as u8),
+        (9, 0x80),
+        (10, 0),
+        (11, 0),
+        (12, 4),
+        (0, control),
+    ] {
+        b.write(cpu(r + i), v);
+    }
+    b.write(cpu(0xd711), 0x80);
+    m
+}
+
+/// No 40 MHz any more.
+fn slow_cpu(m: &mut Mega65) {
+    m.board.force_fast = false;
+    m.board.vic.regs[0x54] &= !0x40;
+    assert_ne!(m.board.speed(), Speed::Mhz40);
+}
+
+/// The digital audio, left and right, after each 1 MHz cycle, without
+/// repeats.
+fn heard(m: &mut Mega65, cycles: u32) -> Vec<(i16, i16)> {
+    let mut v = Vec::new();
+    for _ in 0..cycles {
+        m.board.clock_audio();
+        let [l, r] = m.board.digital_audio();
+        v.push((l, r));
+    }
+    v.dedup();
+    v
+}
+
+#[test]
+fn audio_dma_plays_all_widths_and_stops() {
+    // Signed bytes; the last one's end stops the channel.
+    let mut m = audio_channel(0, 0x82, &[0x10, 0x7f, 0x80]);
+    assert_eq!(m.board.peek(cpu(0xd720)), 0x82);
+    assert_eq!(heard(&mut m, 20), [(0, 0), (0x800, 0), (0x3f80, 0), (0, 0)]);
+    assert_eq!(
+        m.board.peek(cpu(0xd720)),
+        0x0e,
+        "stopped, a sample is there"
+    );
+    let at: Vec<u8> = (0xa..0xd).map(|i| m.board.peek(cpu(0xd720 + i))).collect();
+    assert_eq!(at, [3, 0, 4]);
+    // At the end address it cannot be turned on.
+    m.board.write(cpu(0xd720), 0x82);
+    assert_eq!(m.board.peek(cpu(0xd720)) & 0x88, 0x08);
+    // Bit 5: unsigned bytes. Channel 2 is on the right.
+    let mut m = audio_channel(2, 0xe2, &[0x80, 0xc0, 0x00]);
+    let v = heard(&mut m, 14);
+    assert_eq!(v[..4], [(0, 0), (0, 0x2000), (0, -0x4000), (0, 0)], "loops");
+    // 16 bits, low byte first.
+    let mut m = audio_channel(1, 0xc3, &[0x34, 0x12, 0xfe, 0xff]);
+    assert_eq!(heard(&mut m, 6), [(0, 0), (0x91a, 0), (-1, 0), (0x91a, 0)]);
+    // The nybbles.
+    for (control, want) in [(0xc0, 0x1000), (0xc1, -0x1000)] {
+        let mut m = audio_channel(3, control, &[0xe2, 0xe2]);
+        assert_eq!(heard(&mut m, 6), [(0, 0), (0, want)]);
+    }
+    // The sine wave, at the bus speed the DMA would not get.
+    let mut m = audio_channel(0, 0xd2, &[0; 32]);
+    slow_cpu(&mut m);
+    let v = heard(&mut m, 60);
+    assert_eq!(v.iter().map(|p| p.0).max(), Some(0x3fbf));
+    assert_eq!(v.iter().map(|p| p.0).min(), Some(-0x4000 + 0xc0));
+}
+
+#[test]
+fn audio_dma_keeps_its_rate_and_needs_40_mhz() {
+    // Frequency $1000: 40.5 MHz / 4096 = 9887 samples a second.
+    for t in [vic::PAL, vic::NTSC] {
+        let mut m = audio_channel(0, 0xc2, &[1; 100]);
+        let b = &mut m.board;
+        b.set_audio_timing(&t);
+        b.write(cpu(0xd727), 0xff);
+        b.write(cpu(0xd728), 0xff);
+        for (i, v) in [(4, 0), (5, 0x10), (6, 0)] {
+            b.write(cpu(0xd720 + i), v);
+        }
+        for _ in 0..t.slow_hz {
+            b.clock_audio();
+        }
+        let n = b.audio_dma.channels[0].addr - 0x4_0000;
+        assert!((9886..=9889).contains(&n), "{n}");
+    }
+    // At 1 MHz one sample waits (BLKD).
+    let mut m = audio_channel(0, 0xc2, &[0x10, 0x20]);
+    slow_cpu(&mut m);
+    assert_eq!(heard(&mut m, 50), [(0, 0)]);
+    assert_eq!(m.board.peek(cpu(0xd711)), 0xc0);
+    m.board.force_fast = true;
+    assert_eq!(heard(&mut m, 1), [(0x800, 0)]);
+    assert_eq!(m.board.peek(cpu(0xd711)), 0x80);
+}
+
+#[test]
+fn audio_dma_volumes_overflow_and_mixer() {
+    let mut m = audio_channel(0, 0xc2, &[0x40, 0x40]);
+    // The other side's volume, and the sides swapped.
+    m.board.write(cpu(0xd71c), 0x10);
+    assert_eq!(heard(&mut m, 5).last(), Some(&(0x2000, 0x400)));
+    m.board.write(cpu(0xd712), 3);
+    assert_eq!(m.board.digital_audio(), [0x400, 0x2000]);
+    m.board.write(cpu(0xd712), 1);
+    // Channel 1 as loud as channel 0: with full volumes $3FC0 twice fits,
+    // with bytes of $7F it does not, and saturation gives silence.
+    for (byte, sum, mode) in [(0x40, 0x7f80, 1), (0x7f, 0, 0x81)] {
+        m.board.chip[0x4_0000..0x4_0002].fill(byte);
+        for r in [0xd720, 0xd730] {
+            for (i, v) in [(7, 2), (3, 4), (6, 4), (9, 0xff), (12, 4), (0, 0xc2)] {
+                m.board.write(cpu(r + i), v);
+            }
+        }
+        heard(&mut m, 5);
+        assert_eq!(m.board.digital_audio()[0], sum);
+        assert_eq!(m.board.peek(cpu(0xd712)), mode);
+    }
+    // The registers instead of the channels, through the mixer.
+    m.board.write(cpu(0xd711), 0);
+    m.board.write(cpu(0xd6f8), 0x00);
+    m.board.write(cpu(0xd6f9), 0x40);
+    assert_eq!(m.board.digital_audio(), [0x4000, 0]);
+    let a = &m.board.audio_dma;
+    assert_eq!(a.mix([0, 0], [0x4000, 0]), [0x2fae, 0x100f]);
+    // Coefficient $10/$11 of the left output to 0.
+    for r in [0x10, 0x11] {
+        m.board.write(cpu(0xd6f4), r);
+        assert_eq!(m.board.peek(cpu(0xd6f5)), 0xbe);
+        m.board.write(cpu(0xd6f5), 0);
+    }
+    let a = &m.board.audio_dma;
+    assert_eq!(a.mix([0, 0], [0x4000, 0]), [0, 0x100f]);
+}
+
+#[test]
+fn audio_dma_goes_through_a_savestate_and_a_reset() {
+    let data: Vec<u8> = (0..200).collect();
+    let mut a = audio_channel(0, 0xc2, &data);
+    heard(&mut a, 33);
+    a.board.write(cpu(0xd72a), 0x77);
+    let state = a.save_state();
+    let mut b = video();
+    b.load_state(&state).unwrap();
+    assert_eq!(b.save_state(), state);
+    assert_eq!(heard(&mut a, 100), heard(&mut b, 100));
+    a.reset(ResetKind::Soft);
+    assert_eq!(a.board.peek(0x0ffd_3720) & 0x80, 0);
+    assert!(!a.board.audio_dma.active());
 }
 
 /// Run `code` at $2000 (MEGA65 I/O open) up to its final `JMP *`.

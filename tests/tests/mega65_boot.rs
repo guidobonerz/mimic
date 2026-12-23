@@ -546,6 +546,50 @@ fn official_rom_draws_a_line_by_dma() {
     assert_eq!(got, want, "{}", screen(m));
 }
 
+/// Audio DMA from BASIC 65: a looping square wave of 32 bytes at frequency
+/// 13255 (40.5 MHz * 13255 / 2^24 / 32 = 1000 Hz) on the left.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_plays_a_sample_by_dma() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "NEW\n", 5);
+    enter(
+        m,
+        "10 FOR I=0 TO 15:POKE $1600+I,64:POKE $1610+I,192:NEXT\n",
+        5,
+    );
+    enter(m, "20 DATA 0,22,0,199,51,0,32,22,255,0,22,0\n", 5);
+    enter(m, "30 FOR I=1 TO 12:READ A:POKE $D720+I,A:NEXT\n", 5);
+    enter(m, "40 POKE $D711,128:POKE $D720,$C2\n", 5);
+    enter(m, "RUN\n", 60);
+    let mut sound = Vec::new();
+    m.audio(&mut sound);
+    sound.clear();
+    run(m, 50);
+    m.audio(&mut sound);
+    let left: Vec<i16> = sound.iter().step_by(2).copied().collect();
+    // Half of peak to peak: the SIDs add a constant level.
+    let ends = |v: &[i16]| {
+        let (lo, hi) = (v.iter().min().unwrap(), v.iter().max().unwrap());
+        (i32::from(*lo), i32::from(*hi))
+    };
+    let level = |v: &[i16]| (ends(v).1 - ends(v).0) / 2;
+    let middle = (ends(&left).0 + ends(&left).1) / 2;
+    let high = |s: i16| i32::from(s) >= middle;
+    let rises = left
+        .windows(2)
+        .filter(|w| !high(w[0]) && high(w[1]))
+        .count();
+    assert!((998..=1002).contains(&rises), "{rises}: {}", screen(m));
+    let right: Vec<i16> = sound.iter().skip(1).step_by(2).copied().collect();
+    // The mixer: $BEBE on the left, $4040 on the right.
+    assert!((11_500..13_000).contains(&level(&left)), "{}", level(&left));
+    assert!((3_800..4_600).contains(&level(&right)), "{}", level(&right));
+}
+
 /// BASIC 65 in NTSC: 480 lines a frame, the text at the top of the display
 /// area, a sprite at the C64's position; C64 mode; and the switch to PAL and
 /// back that the user guide's example makes with `$D06F`.

@@ -33,7 +33,7 @@
 //! tokens (with an argument when bit 7 is set) are skipped. Options hold
 //! through a chain and are reset after its last job.
 //!
-//! **Line mode** ([`Line`]) walks over full-colour characters, 8 × 8 pixels
+//! **Line mode** (`Line`) walks over full-colour characters, 8 × 8 pixels
 //! of a byte: each step one pixel along the major axis (`$8F` bit 6: Y),
 //! and when adding the slope (`$8B`/`$8C`) to the fraction (`$8D`/`$8E`)
 //! carries, one along the minor (bit 5: down); leaving a cell adds the
@@ -47,8 +47,8 @@
 //! list and the options and two more a job; plus the waits for attic RAM
 //! ([`crate::attic`]).
 //!
-//! Not yet: audio DMA, the options for the floppy's raw flux (`$0D`–`$0F`),
-//! the SID (`$10`) and the spiral (`$53`).
+//! Audio DMA is in [`crate::audio`]. Not yet: the options for the floppy's
+//! raw flux (`$0D`–`$0F`), the SID (`$10`) and the spiral (`$53`).
 //!
 //! Sources: the MEGA65 user guide, `appendix-dmagic.tex`; the MEGA65
 //! core's `gs4510.vhdl`, read for facts (which list bits count, the line

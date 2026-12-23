@@ -26,7 +26,8 @@
 //! proportional mice and keypads, "none"; default: a joystick in port 2).
 //!
 //! Keyboard: [`keyboard`] (the C65 matrix, the typing event queue). Sound:
-//! the four SIDs in stereo ([`board::Board::clock_sids`]).
+//! the four SIDs, the digital audio registers and the audio DMA through the
+//! mixer ([`audio`], [`board::Board::clock_audio`]).
 //!
 //! ROMs (user-supplied): role "mega65-rom", 128 KB (`mega65.rom`: the
 //! MEGA65 Open ROMs or the official 920xxx ROM).
@@ -38,6 +39,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attic;
+pub mod audio;
 pub mod board;
 pub mod dma;
 mod gfx;
@@ -333,7 +335,7 @@ impl Mega65 {
         if self.raster >= t.lines {
             self.raster = 0;
         }
-        self.board.set_slow_hz(t.slow_hz);
+        self.board.set_audio_timing(&t);
         if let Some(d) = &mut self.drive {
             d.set_crystal_ppm(0, t.slow_hz);
         }
@@ -433,7 +435,7 @@ impl Mega65 {
             self.phase_slow -= line_clocks;
             self.board.cia1.tick();
             self.board.cia2.tick();
-            self.board.clock_sids();
+            self.board.clock_audio();
             self.serial_bus();
         }
         let step = |phase: &mut u32, per_line: u32| {
@@ -684,7 +686,7 @@ impl Mega65 {
 const STATE_TAG: [u8; 4] = *b"M65S";
 /// 2: the clock chip. 3: the running video standard, the VIC-IV's own
 /// coordinates in the position registers. 4: the attic RAM.
-const STATE_VERSION: u16 = 4;
+const STATE_VERSION: u16 = 5;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -740,6 +742,7 @@ impl Machine for Mega65 {
             b.vic.lines = self.timing.lines as u16;
             b.cia1.reset();
             b.cia2.reset();
+            b.audio_dma.reset();
             b.port_ddr = 0;
             b.port_data = 0;
             b.force_fast = false;
@@ -939,6 +942,57 @@ impl Machine for Mega65 {
                 dev("EN018B", 0x103),
                 dev("ADDRMB", 0x104),
             ],
+        });
+        const CHANNEL: [[&str; 6]; 4] = [
+            [
+                "CH0CTRL",
+                "CH0BADDR",
+                "CH0FREQ",
+                "CH0TADDR",
+                "CH0VOL",
+                "CH0CURADDR",
+            ],
+            [
+                "CH1CTRL",
+                "CH1BADDR",
+                "CH1FREQ",
+                "CH1TADDR",
+                "CH1VOL",
+                "CH1CURADDR",
+            ],
+            [
+                "CH2CTRL",
+                "CH2BADDR",
+                "CH2FREQ",
+                "CH2TADDR",
+                "CH2VOL",
+                "CH2CURADDR",
+            ],
+            [
+                "CH3CTRL",
+                "CH3BADDR",
+                "CH3FREQ",
+                "CH3TADDR",
+                "CH3VOL",
+                "CH3CURADDR",
+            ],
+        ];
+        let mut audio_regs = vec![reg("AUDEN", 0xd711, u32::from(d[0x111] >> 7), 1)];
+        for (i, c) in b.audio_dma.channels.iter().enumerate() {
+            let at = 0xd720 + 0x10 * i as u32;
+            let n = CHANNEL[i];
+            audio_regs.extend([
+                reg(n[0], at, u32::from(c.read(0)), 8),
+                reg(n[1], at + 1, c.base, 24),
+                reg(n[2], at + 4, c.freq, 24),
+                reg(n[3], at + 7, u32::from(c.top), 16),
+                reg(n[4], at + 9, u32::from(c.volume), 8),
+                reg(n[5], at + 10, c.addr, 24),
+            ]);
+        }
+        chips.push(ChipInfo {
+            name: "audiodma",
+            regs: audio_regs,
         });
         let word = |at: usize| u32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]);
         chips.push(ChipInfo {
@@ -1173,6 +1227,7 @@ impl Machine for Mega65 {
             self.input.save(w);
             self.board.rtc.save(w);
             self.board.attic.save(w);
+            self.board.audio_dma.save(w);
         });
         self.cpu.save(&mut w);
         if let Some(d) = &self.drive {
@@ -1209,7 +1264,7 @@ impl Machine for Mega65 {
         let media = self.board.storage.take_media();
         let mut board = self.board.clone();
         board.vic.lines = t.lines as u16;
-        board.set_slow_hz(t.slow_hz);
+        board.set_audio_timing(&t);
         if let Err(e) = board.load(&mut c) {
             self.board.storage.put_media(media);
             return Err(e);
@@ -1226,6 +1281,13 @@ impl Machine for Mega65 {
         board.attic = attic::Attic::default();
         if version >= 4 {
             board.attic.load(&mut c)?;
+        }
+        board.audio_dma = audio::Audio::default();
+        if version >= 5 {
+            board.audio_dma.load(&mut c)?;
+        } else {
+            // The saturation is on at power-on.
+            board.devices[0x112] = 1;
         }
         let mut cpu = Cpu45gs02::new();
         cpu.load(&mut r)?;

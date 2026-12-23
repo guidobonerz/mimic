@@ -87,6 +87,10 @@ pub struct Board {
     pub sids: [Sid; 4],
     /// Left and right output, resampled to 48 kHz.
     audio: [Decimator; 2],
+    /// Master clocks and 1 MHz cycles a line.
+    audio_timing: (u32, u32),
+    /// The audio DMA's channels and the mixer; saved by the machine.
+    pub audio_dma: crate::audio::Audio,
     /// Interleaved stereo samples not yet taken.
     pub samples: Vec<i16>,
     pub keyboard: Keyboard,
@@ -153,6 +157,8 @@ impl Board {
             audio: [0, 1].map(|_| {
                 Decimator::new(vic::PAL.slow_hz, mimic_core::SAMPLE_RATE).expect("valid rates")
             }),
+            audio_timing: (vic::PAL.line_clocks, vic::PAL.slow),
+            audio_dma: crate::audio::Audio::default(),
             samples: Vec::new(),
             keyboard: Keyboard::default(),
             port_lines: [0; 2],
@@ -176,10 +182,11 @@ impl Board {
 
     /// The MEGA65 devices as the hypervisor leaves them: the DMAgic in the
     /// F018B list format (the guide: the hypervisor picks it for a newer
-    /// ROM).
+    /// ROM), the audio DMA's saturation on.
     fn devices_at_start() -> [u8; 0x200] {
         let mut d = [0; 0x200];
         d[0x103] = 1;
+        d[0x112] = 1;
         d
     }
 
@@ -235,17 +242,43 @@ impl Board {
         }
     }
 
-    /// One SID cycle (the C64's rate): the four SIDs with the pot lines,
-    /// mixed to left and right.
-    pub fn clock_sids(&mut self) {
+    /// The digital audio the mixer gets, left and right: the audio DMA's
+    /// channels (`$D711` bit 7) or the registers `$D6F8`–`$D6FB`.
+    pub(crate) fn digital_audio(&self) -> [i16; 2] {
+        let d = &self.devices;
+        if d[0x111] & 0x80 == 0 {
+            return [0xf8, 0xfa].map(|i| i16::from_le_bytes([d[i], d[i + 1]]));
+        }
+        let [(l, _), (r, _)] = self.channels_out();
+        match d[0x112] & 2 {
+            0 => [l, r],
+            _ => [r, l],
+        }
+    }
+
+    /// The audio DMA's sides with their overflow flags.
+    fn channels_out(&self) -> [(i16, bool); 2] {
+        let d = &self.devices;
+        self.audio_dma
+            .output([d[0x11c], d[0x11d], d[0x11e], d[0x11f]], d[0x112])
+    }
+
+    /// One SID cycle (the C64's rate): the four SIDs with the pot lines and
+    /// the digital audio, mixed to left and right.
+    pub fn clock_audio(&mut self) {
         let pots = pot_lines(self.cia1.port_a_out(), self.port_analog);
         let mut out = [0i32; 4];
         for (o, s) in out.iter_mut().zip(self.sids.iter_mut()) {
             s.set_pots(pots);
             *o = s.clock();
         }
-        let left = (out[2] + out[3]) / 2;
-        let right = (out[0] + out[1]) / 2;
+        if self.audio_dma.active() {
+            let fetches = self.speed() == Speed::Mhz40;
+            let (line, slow) = self.audio_timing;
+            self.audio_dma.clock(line, slow, fetches, &self.chip);
+        }
+        let sids = [(out[2] + out[3]) / 2, (out[0] + out[1]) / 2];
+        let [left, right] = self.audio_dma.mix(sids, self.digital_audio());
         let l = self.audio[0].push(left);
         let r = self.audio[1].push(right);
         if let (Some(l), Some(r)) = (l, r) {
@@ -257,12 +290,13 @@ impl Board {
     }
 
     /// The 1 MHz clock changed with the video standard.
-    pub fn set_slow_hz(&mut self, hz: u32) {
+    pub fn set_audio_timing(&mut self, t: &vic::Timing) {
         for s in &mut self.sids {
-            s.set_clock_hz(hz);
+            s.set_clock_hz(t.slow_hz);
         }
-        self.audio =
-            [(); 2].map(|_| Decimator::new(hz, mimic_core::SAMPLE_RATE).expect("valid rates"));
+        self.audio = [(); 2]
+            .map(|_| Decimator::new(t.slow_hz, mimic_core::SAMPLE_RATE).expect("valid rates"));
+        self.audio_timing = (t.line_clocks, t.slow);
     }
 
     /// The multiplier and divider (`$D770`–`$D777` in, the outputs always
@@ -311,6 +345,13 @@ impl Board {
                 (self.port_analog[i / 2][i % 2] >> 8) as u8
             }
             0x629 => self.model_id,
+            0x6f5 => self.audio_dma.mixer_read(self.devices[0xf4]),
+            0x711 => self.devices[0x111] & 0xb8 | u8::from(self.audio_dma.blocked()) << 6,
+            0x712 => {
+                let [(_, l), (_, r)] = self.channels_out();
+                self.devices[0x112] & 3 | u8::from(l) << 7 | u8::from(r) << 6
+            }
+            0x720..=0x75f => self.audio_dma.read(reg - 0x720),
             // The multiplier and divider are never busy here.
             0x70f => self.devices[0x10f] & 0x3f,
             _ => self.devices[usize::from(reg - 0x600)],
@@ -607,6 +648,8 @@ impl Board {
                     self.devices[0x100] = v;
                 }
             }
+            0x6f5 if p != Personality::C64 => self.audio_dma.mixer_write(self.devices[0xf4], v),
+            0x720..=0x75f if p != Personality::C64 => self.audio_dma.write(reg - 0x720, v),
             // FRAMECOUNT only counts (an assumption: writes do nothing).
             0x7fa if p != Personality::C64 => {}
             0x600..=0x7ff if p != Personality::C64 => self.devices[usize::from(reg - 0x600)] = v,
