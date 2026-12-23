@@ -553,6 +553,10 @@ impl Board {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_peek(reg),
             0x680..=0x693 if mega => self.storage.sd_peek(reg - 0x680),
             0xe00..=0xfff if self.storage.mapped => self.storage.buffer_peek(reg),
+            // The Display Address Translator: a byte of a bitplane.
+            0x040..=0x047 if p != Personality::C64 => {
+                crate::render::ram(self, crate::render::dat_address(self, reg))
+            }
             0x000..=0x0ff => self.vic.peek(p, reg & 0x7f),
             0x100..=0x3ff if p != Personality::C64 => self.vic.palette_peek(reg - 0x100),
             0x100..=0x3ff => self.vic.peek(p, reg & 0x3f),
@@ -573,6 +577,7 @@ impl Board {
         let cram2k = p != Personality::C64 && self.vic.regs[0x30] & 1 != 0;
         match reg {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_read(reg),
+            0x040..=0x047 if p != Personality::C64 => self.io_peek(p, reg),
             0x000..=0x0ff => self.vic.read(p, reg & 0x7f),
             0x400..=0x4ff => self.sids[usize::from(reg >> 5 & 3)].read((reg & 0x1f) as u8),
             0xc00..=0xcff if !cram2k => {
@@ -594,6 +599,9 @@ impl Board {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_write(reg, v),
             0x680..=0x693 if mega => self.storage.sd_write(reg - 0x680, v),
             0xe00..=0xfff if self.storage.mapped => self.storage.buffer_write(reg, v),
+            0x040..=0x047 if p != Personality::C64 => {
+                self.write_ram(crate::render::dat_address(self, reg), v);
+            }
             0x000..=0x0ff => {
                 self.vic.write(p, reg & 0x7f, v);
                 if reg & 0x7f == 0x30 {

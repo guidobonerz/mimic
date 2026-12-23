@@ -546,6 +546,32 @@ fn official_rom_draws_a_line_by_dma() {
     assert_eq!(got, want, "{}", screen(m));
 }
 
+/// The Display Address Translator reads what BASIC 65 drew: a line from
+/// (40, 19) to (47, 19) is byte column 5, and a byte written there shows.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_bitplanes_through_the_address_translator() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "NEW\n", 5);
+    enter(m, "10 SCREEN 320,200,2:PEN 1:LINE 40,19,47,19\n", 5);
+    enter(
+        m,
+        "20 POKE $D03C,5,19:A=PEEK($D040):POKE $D03D,18:B=PEEK($D040)\n",
+        5,
+    );
+    enter(
+        m,
+        "30 POKE $D03D,30:POKE $D040,$F0:C=PIXEL(43,30):D=PIXEL(44,30)\n",
+        5,
+    );
+    enter(m, "40 SCREEN CLOSE:PRINT A;B;C;D\n", 5);
+    enter(m, "RUN\n", 120);
+    assert!(screen(m).contains("255  0  1  0"), "{}", screen(m));
+}
+
 /// Audio DMA from BASIC 65: a looping square wave of 32 bytes at frequency
 /// 13255 (40.5 MHz * 13255 / 2^24 / 32 = 1000 Hz) on the left.
 #[test]

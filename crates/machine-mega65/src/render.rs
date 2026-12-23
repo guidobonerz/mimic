@@ -50,20 +50,34 @@
 //! (its left edge is 79): from the counters of the core's `viciv.vhdl`, the
 //! H640 one to a pixel (the pipeline's delay was not followed).
 //!
-//! **Bitplanes** (VIC-III, `$D031` bit 4): see [`bitplanes`] (the C65
-//! specification's "BitPlane mode" and "Display Address Translator").
+//! **Sprites that modify** (SPRBPMEN `$D049`/`$D04B` bits 7–4, without 16
+//! colours) draw nothing but invert bits of the colour number below them:
+//! sprite n bit n, in multicolour the bits 2 × (n mod 4) and the one above by
+//! the pixel's two bits. They change the text, the bitmap, the border and the
+//! sprites with higher numbers, not the bitplanes, and know no priority.
 //!
-//! Not yet: sprites that modify the bitplanes (SPRBPMEN without 16
-//! colours), bitplane attributes, 16-colour bitplanes, H1280, the DAT ports at `$D040`–`$D047`,
-//! the raster rewrite buffer beyond GOTOX,
-//! alpha blending, CHRXSCL/CHRYSCL other than the hot registers' values.
+//! **Bitplanes** (VIC-III, `$D031` bit 4): see [`bitplanes`]. They come after
+//! the sprites in the core's pipeline: a sprite is always in front of them
+//! and does not collide with them, and the border does not cover them. What
+//! they leave free has the border's colour.
+//!
+//! The MEGA65 has no 16-colour bitplanes (`$D071` makes the core fetch more
+//! bytes, but nothing shows them) and no attributes for bitplanes.
+//!
+//! Not yet: H1280, the raster rewrite buffer beyond GOTOX, alpha blending,
+//! CHRXSCL/CHRYSCL other than the hot registers' values. Bitplanes switched
+//! on below their first line show at once (in the core with the next frame);
+//! SPRH640 does not move them (in the core 25 pixels to the left).
 //!
 //! Sources: the MEGA65 user guide, `appendix-viciv-registers.tex` (the
 //! super-extended attribute mode's bit fields, full-colour and nibble
 //! characters, hot registers, sprite pointers); the C65 system
 //! specification (VIC-III attributes); Christian Bauer, "The MOS
 //! 6567/6569 video controller (VIC-II) and its application in the
-//! Commodore 64" (the VIC-II modes, sprites, priorities, collisions).
+//! Commodore 64" (the VIC-II modes, sprites, priorities, collisions); read
+//! for facts: the MEGA65 core's `sprite.vhdl`, `bitplanes.vhdl`,
+//! `bitplane.vhdl`, `vicii_sprites.vhdl`, `viciv.vhdl` (the order of the
+//! layers, the modifying sprites, the bitplanes' position).
 
 use mimic_core::frame::Rgb8;
 
@@ -105,42 +119,66 @@ pub(crate) fn sides(b: &Board) -> (usize, usize) {
     (left, right.clamp(left, end))
 }
 
+/// A line as colour numbers, before the palette.
+struct Line {
+    colour: [u8; WIDTH],
+    /// From the alternate palette.
+    alt: [bool; WIDTH],
+    /// The foreground for the sprites.
+    fg: [bool; WIDTH],
+    sprite: [Option<u8>; WIDTH],
+}
+
 /// Draw row `y` (as the position registers count) into `out` (720 pixels). `blink`: blinking
 /// characters are shown now. Returns the sprite–sprite and sprite–data
 /// collision bits of the line.
 pub fn line(b: &Board, y: u16, blink: bool, out: &mut [Rgb8]) -> (u8, u8) {
     let v = &b.vic;
     let r = &v.regs;
-    let colours = v.colours(usize::from(r[0x70] >> 4 & 3));
-    let border = colours[usize::from(col8(b, r[0x20]))];
-    out.fill(border);
+    let mut l = Line {
+        colour: [col8(b, r[0x20]); WIDTH],
+        alt: [false; WIDTH],
+        fg: [false; WIDTH],
+        sprite: [None; WIDTH],
+    };
+    // Between the borders.
     let (top, bottom) = (v.reg16(0x48), v.reg16(0x4a));
-    if r[0x11] & 0x10 == 0 || y < top || y >= bottom {
-        return (0, 0);
+    let open = match r[0x11] & 0x10 != 0 && (top..bottom).contains(&y) {
+        true => sides(b),
+        false => (0, 0),
+    };
+    let bpm = r[0x31] & 0x10 != 0;
+    if open.0 < open.1 && !bpm {
+        l.colour[open.0 - X0..open.1 - X0].fill(col8(b, r[0x21]));
+        text(b, y, blink, &mut l, open);
     }
-    let (left, right) = sides(b);
-    let bg = col8(b, r[0x21]);
-    out[left - X0..right - X0].fill(colours[usize::from(bg)]);
-    let mut fg = [false; WIDTH];
-    if r[0x31] & 0x10 != 0 {
-        bitplanes(b, y, out, &mut fg, (left, right), &colours);
-    } else {
-        text(b, y, blink, out, &mut fg, (left, right), &colours);
+    let hits = sprites(b, y, &mut l, open);
+    if bpm {
+        bitplanes(b, y, &mut l);
     }
-    let sprite_colours = v.colours(usize::from(r[0x70] >> 2 & 3));
-    sprites(b, y, out, &fg, (left, right), &sprite_colours)
+    let colours = v.colours(usize::from(r[0x70] >> 4 & 3));
+    for (o, &c) in out.iter_mut().zip(&l.colour) {
+        *o = colours[usize::from(c)];
+    }
+    if l.alt.contains(&true) {
+        let alt = v.colours(usize::from(r[0x70] & 3));
+        for (x, _) in l.alt.iter().enumerate().filter(|&(_, &a)| a) {
+            out[x] = alt[usize::from(l.colour[x])];
+        }
+    }
+    if r[0x15] != 0 {
+        let sprite_colours = v.colours(usize::from(r[0x70] >> 2 & 3));
+        for (o, s) in out.iter_mut().zip(&l.sprite) {
+            if let Some(c) = s {
+                *o = sprite_colours[usize::from(*c)];
+            }
+        }
+    }
+    hits
 }
 
-/// The text or bitmap of the line; `fg` marks the foreground pixels.
-fn text(
-    b: &Board,
-    y: u16,
-    blink: bool,
-    out: &mut [Rgb8],
-    fg: &mut [bool],
-    (left, right): (usize, usize),
-    colours: &[Rgb8; 256],
-) {
+/// The text or bitmap of the line.
+fn text(b: &Board, y: u16, blink: bool, l: &mut Line, (left, right): (usize, usize)) {
     let v = &b.vic;
     let r = &v.regs;
     let h640 = r[0x31] & 0x80 != 0;
@@ -155,7 +193,6 @@ fn text(
     if row > u32::from(r[0x7b]) {
         return;
     }
-    let alt = v.colours(usize::from(r[0x70] & 3));
     let px_w: usize = if h640 { 1 } else { 2 };
     let textx = usize::from(v.reg16(0x4c));
     let chars = usize::from(r[0x5e]) | usize::from(r[0x63] >> 4 & 3) << 8;
@@ -187,7 +224,7 @@ fn text(
             (0, 0)
         };
         let mut width = 8;
-        let mut palette = colours;
+        let mut alt = false;
         // The cell: palette indices (None: the background shows) and
         // whether each pixel counts as foreground for sprites.
         let mut pix: [Option<u8>; 16] = [None; 16];
@@ -292,7 +329,7 @@ fn text(
                     }
                     if bold && reverse {
                         // Both select the alternate palette.
-                        palette = &alt;
+                        alt = true;
                     } else if bold {
                         fgc += 16;
                     }
@@ -306,12 +343,12 @@ fn text(
         }
         for i in 0..width {
             if let Some(c) = pix[i] {
-                let rgb = palette[usize::from(c)];
                 for k in 0..px_w {
                     let xx = x + i * px_w + k;
                     if (left..right).contains(&xx) {
-                        out[xx - X0] = rgb;
-                        fg[xx - X0] = front[i];
+                        l.colour[xx - X0] = c;
+                        l.alt[xx - X0] = alt;
+                        l.fg[xx - X0] = front[i];
                     }
                 }
             }
@@ -331,82 +368,85 @@ fn text(
 /// (`$D033`–`$D03A`) select an 8 KB block (bits 1–3, or a 16 KB block with
 /// H640) for the even scan lines and with V400 (bits 5–7) for the odd
 /// ones. The colour is the planes' bits (plane 0 the lowest), each XORed
-/// with `$D03B`; plane 2 is the foreground for sprites.
-fn bitplanes(
-    b: &Board,
-    y: u16,
-    out: &mut [Rgb8],
-    fg: &mut [bool],
-    (left, right): (usize, usize),
-    colours: &[Rgb8; 256],
-) {
-    let v = &b.vic;
-    let r = &v.regs;
+/// with `$D03B`. The picture starts at the display area's standard corner,
+/// moved by HPOS (`$D03E`) pixels and VPOS (`$D03F`) rasters, both signed;
+/// the text position does not matter.
+fn bitplanes(b: &Board, y: u16, l: &mut Line) {
+    let r = &b.vic.regs;
     let h640 = r[0x31] & 0x80 != 0;
     let v400 = r[0x31] & 0x08 != 0;
-    let texty = v.reg16(0x4e);
-    if y < texty {
+    // The display area's first raster is 52 of these.
+    let raster = i32::from(y / 2) + i32::from(r[0x6f] & 0x3f);
+    let py = raster - 52 - i32::from(r[0x3f] as i8);
+    if !(0..200).contains(&py) {
         return;
     }
-    let py = (y - texty) / 2;
-    if py >= 200 {
-        return;
-    }
-    let odd = v400 && (y - texty) % 2 == 1;
-    let (width, px_w): (u32, usize) = if h640 { (640, 1) } else { (320, 2) };
-    let cells = width / 8;
-    let row_off = u32::from(py / 8) * cells * 8 + u32::from(py % 8);
-    let bank = u32::from(r[0x7c] & 7) << 17;
-    let mut base = [0u32; 8];
-    for (p, a) in base.iter_mut().enumerate() {
+    let py = py as u32;
+    let odd = v400 && y % 2 == 1;
+    let (cells, px_w): (u32, i32) = if h640 { (80, 1) } else { (40, 2) };
+    let row_off = py / 8 * cells * 8 + py % 8;
+    let base: [u32; 8] = std::array::from_fn(|p| {
         let reg = r[0x33 + p];
-        let field = if odd { reg >> 5 } else { reg >> 1 } & 7;
-        let block = if h640 {
-            u32::from(field & 6) * 0x2000
-        } else {
-            u32::from(field) * 0x2000
-        };
-        *a = bank + if p % 2 == 1 { 0x1_0000 } else { 0 } + block;
-    }
+        let field = if odd { reg >> 5 } else { reg >> 1 } & if h640 { 6 } else { 7 };
+        bitplane_bank(r[0x7c], p as u32) + u32::from(field) * 0x2000
+    });
     let (enable, complement) = (r[0x32], r[0x3b]);
-    let textx = usize::from(v.reg16(0x4c));
+    let x0 = i32::from(LEFT) + px_w * i32::from(r[0x3e] as i8) - X0 as i32;
     for cx in 0..cells {
         let mut bytes = [0u8; 8];
-        for p in 0..8 {
-            let data = if enable & (1 << p) != 0 {
-                ram(b, base[p] + row_off + cx * 8)
-            } else {
-                0
-            };
-            bytes[p] = if complement & (1 << p) != 0 {
-                !data
-            } else {
-                data
-            };
+        for (p, byte) in bytes.iter_mut().enumerate() {
+            if enable & (1 << p) != 0 {
+                *byte = ram(b, base[p] + row_off + cx * 8);
+            }
         }
         for i in 0..8 {
-            let index = (0..8).fold(0u8, |acc, p| acc | (bytes[p] >> (7 - i) & 1) << p);
-            let rgb = colours[usize::from(index)];
-            for k in 0..px_w {
-                let xx = textx + (cx as usize * 8 + i) * px_w + k;
-                if (left..right).contains(&xx) {
-                    out[xx - X0] = rgb;
-                    fg[xx - X0] = bytes[2] >> (7 - i) & 1 != 0;
-                }
+            let bits = (0..8).fold(0u8, |acc, p| acc | (bytes[p] >> (7 - i) & 1) << p);
+            let from = x0 + (cx as i32 * 8 + i) * px_w;
+            for x in from.max(0)..(from + px_w).min(WIDTH as i32) {
+                l.colour[x as usize] = bits ^ complement;
+                l.alt[x as usize] = false;
             }
         }
     }
 }
 
+/// The 64 KB of plane `p`; `bank` is BITPBANK.
+fn bitplane_bank(bank: u8, p: u32) -> u32 {
+    u32::from(bank & 7) << 17 | (p & 1) << 16
+}
+
+/// The chip RAM address behind the Display Address Translator's port `p`
+/// (`$D040`–`$D047`): the byte of plane `p` with the pixel column
+/// BPX (`$D03C` bits 0–6, in bytes) and line BPY (`$D03D`, bit 8 in
+/// `$D03C` bit 7).
+///
+/// As in the core, and unlike the picture: the block is the one for odd
+/// lines (bits 5–7) except for odd lines of an interlaced 400-line screen
+/// (V400 and INT); the offset has 13 bits, so with H640 lines from 102 on
+/// wrap; and the interlaced offset takes the cell row's part × 64 (× 128)
+/// from line / 8 instead of line / 16.
+pub(crate) fn dat_address(b: &Board, p: u16) -> u32 {
+    let r = &b.vic.regs;
+    let x = u32::from(r[0x3c] & 0x7f) * 8;
+    let y = u32::from(r[0x3d]) | u32::from(r[0x3c] >> 7) << 8;
+    let wide = u32::from(r[0x31] >> 7);
+    let interlaced = r[0x31] & 0x09 == 0x09;
+    let offset = if interlaced {
+        ((y / 16 * 256 + y / 8 * 64) << wide) + ((y / 2) & 7)
+    } else {
+        ((y / 8 * 320) << wide) + (y & 7)
+    } + x;
+    let reg = r[0x33 + usize::from(p & 7)];
+    let block = if interlaced && y & 1 != 0 {
+        reg >> 1
+    } else {
+        reg >> 5
+    } & 7;
+    bitplane_bank(r[0x7c], u32::from(p)) + u32::from(block) * 0x2000 + (offset & 0x1fff)
+}
+
 /// The sprites of the line over the text; the collision bits.
-fn sprites(
-    b: &Board,
-    y: u16,
-    out: &mut [Rgb8],
-    fg: &[bool],
-    (left, right): (usize, usize),
-    colours: &[Rgb8; 256],
-) -> (u8, u8) {
+fn sprites(b: &Board, y: u16, l: &mut Line, (left, right): (usize, usize)) -> (u8, u8) {
     let r = &b.vic.regs;
     let enabled = r[0x15];
     if enabled == 0 {
@@ -488,12 +528,45 @@ fn sprites(
                 (bits >> (63 - (px & 63)) & 1 != 0).then_some(colour)
             }
         };
-        let end = if tile {
-            right as i32
+        let (from, to) = if modify & bit != 0 && !full {
+            (X0, X0 + WIDTH)
         } else {
-            (x0 + width * scale).min(right as i32)
+            (left, right)
         };
-        for xx in x0.max(left as i32)..end {
+        let end = if tile {
+            to as i32
+        } else {
+            (x0 + width * scale).min(to as i32)
+        };
+        if modify & bit != 0 && !full {
+            for xx in x0.max(from as i32)..end {
+                let px = ((xx - x0) / scale) as u32 & 63;
+                let flip = if mcm {
+                    ((bits >> (62 - (px & 0x3e)) & 3) as u8) << (2 * (s & 3))
+                } else {
+                    ((bits >> (63 - px) & 1) as u8) << s
+                };
+                if flip == 0 {
+                    continue;
+                }
+                let x = xx as usize - X0;
+                l.colour[x] ^= flip;
+                if let Some(c) = &mut l.sprite[x] {
+                    *c ^= flip;
+                }
+                if (left..right).contains(&(xx as usize)) {
+                    if owner[x] != 0 {
+                        ss |= owner[x] | bit;
+                    }
+                    owner[x] |= bit;
+                    if l.fg[x] {
+                        sd |= bit;
+                    }
+                }
+            }
+            continue;
+        }
+        for xx in x0.max(from as i32)..end {
             let Some(c) = pixel(((xx - x0) / scale) as u32) else {
                 continue;
             };
@@ -502,13 +575,13 @@ fn sprites(
                 ss |= owner[xx] | bit;
             }
             owner[xx] |= bit;
-            if fg[xx] {
+            if l.fg[xx] {
                 sd |= bit;
                 if behind {
                     continue;
                 }
             }
-            out[xx] = colours[usize::from(c)];
+            l.sprite[xx] = Some(c);
         }
     }
     (ss, sd)

@@ -1028,6 +1028,129 @@ fn vic_iii_bitplanes_combine_planes_in_cells() {
     assert_eq!(render_line(&m, 88)[46], rom_colour(8));
 }
 
+#[test]
+fn bitplanes_move_over_the_border_and_lie_behind_sprites() {
+    let mut m = video();
+    let b = &mut m.board;
+    b.write(cpu(0xd031), 0x10);
+    b.write(cpu(0xd032), 0x05);
+    b.chip[0..0x2000].fill(0);
+    b.chip[0x2000] = 0x80;
+    b.chip[0x2000 + 7 * 320 + 7] = 0x80; // line 63
+    b.write(cpu(0xd033), 0x02); // plane 0 at $2000
+    b.write(cpu(0xd035), 0x04); // plane 2 at $4000: all set
+    b.chip[0x4000..0x6000].fill(0xff);
+    let c = rom_colour;
+    assert_eq!(render_line(&m, 88)[39..43], [c(14), c(5), c(5), c(4)]);
+    // Two pixels left and one line up: over both borders, and what they
+    // leave free has the border's colour.
+    b_write(&mut m, 0xd03e, 0xfe);
+    b_write(&mut m, 0xd03f, 0xff);
+    let l = render_line(&m, 86);
+    assert_eq!([l[35], l[36], l[38]], [c(14), c(5), c(4)]);
+    assert_eq!([l[675], l[676]], [c(4), c(14)]);
+    assert_eq!(render_line(&m, 84)[36], c(14));
+    assert_eq!(render_line(&m, 88 + 2 * 62)[36], c(5));
+    assert_eq!(render_line(&m, 86 + 2 * 200)[36], c(14));
+    // The text scroll does not move them.
+    m.board.vic.regs[0x4c] += 3;
+    m.board.vic.regs[0x4e] += 3;
+    assert_eq!(render_line(&m, 86)[36], c(5));
+    // A sprite behind the foreground: in front of the planes all the same,
+    // without a collision.
+    let b = &mut m.board;
+    b.chip[0x07f8] = 0x30;
+    b.chip[0x0c00] = 0x80;
+    for (r, v) in [(0x00, 24), (0x01, 50), (0x27, 2), (0x1b, 1), (0x15, 1)] {
+        b.vic.regs[r] = v;
+    }
+    let mut out = vec![Rgb8::default(); vic::WIDTH];
+    assert_eq!(render::line(&m.board, 104, true, &mut out), (0, 0));
+    assert_eq!([out[40], out[42]], [c(2), c(4)]);
+}
+
+fn b_write(m: &mut Mega65, reg: u16, v: u8) {
+    m.board.write(cpu(reg), v);
+}
+
+#[test]
+fn sprites_modify_the_colours_below() {
+    let mut m = video();
+    let b = &mut m.board;
+    b.chip[0x07f8..0x07fa].copy_from_slice(&[0x30, 0x31]);
+    b.chip[0x0c00] = 0xb0; // pixels 0, 2, 3
+    b.chip[0x0c40] = 0xff;
+    // A text dot in the first pixel, colour 1 on 6; sprite 1 from X 25 on.
+    b.chip[0x0400] = 1;
+    b.colour[0] = 1;
+    for (r, v) in [
+        (0x00, 24),
+        (0x01, 50),
+        (0x02, 26),
+        (0x03, 50),
+        (0x28, 2),
+        (0x15, 3),
+        (0x1b, 1),
+        (0x49, 0x10),
+    ] {
+        b.vic.regs[r] = v;
+    }
+    let c = rom_colour;
+    let mut out = vec![Rgb8::default(); vic::WIDTH];
+    // Bit 0 inverted: the text 1 -> 0, sprite 1's colour 2 -> 3; behind the
+    // foreground means nothing; both collisions are seen.
+    assert_eq!(render::line(&m.board, 104, true, &mut out), (3, 1));
+    assert_eq!([40, 42, 44, 46, 48].map(|x| out[x]), [0, 6, 3, 3, 2].map(c));
+    // Multicolour: pairs %10 and %11 on bits 0 and 1.
+    m.board.vic.regs[0x15] = 1;
+    m.board.vic.regs[0x1c] = 1;
+    let l = render_line(&m, 88);
+    assert_eq!([40, 42, 44, 46, 48].map(|x| l[x]), [3, 4, 5, 5, 6].map(c));
+    // Over the border too (14 ^ 1), without collisions.
+    m.board.vic.regs[0x1c] = 0;
+    m.board.vic.regs[0x00] = 10;
+    assert_eq!(render_line(&m, 88)[12], c(15));
+    // Sprite 6 in multicolour changes bits 4 and 5: colour 6 -> $36.
+    let b = &mut m.board;
+    b.chip[0x07fe] = 0x31;
+    b.vic.palette[0][0][0x36] = 0x0a;
+    for (r, v) in [
+        (0x0c, 24),
+        (0x0d, 50),
+        (0x15, 0x40),
+        (0x1c, 0x40),
+        (0x4b, 0x40),
+    ] {
+        b.vic.regs[r] = v;
+    }
+    assert_eq!(render_line(&m, 88)[42].r, 0xa0);
+}
+
+#[test]
+fn the_display_address_translator_reaches_the_bitplanes() {
+    let mut m = video();
+    // 320 x 200, plane 0 at $4000, plane 3 at $16000 (both line fields).
+    for (r, v) in [(0xd033, 0x44), (0xd036, 0x66), (0xd03c, 5), (0xd03d, 19)] {
+        b_write(&mut m, r, v);
+    }
+    let at = 2 * 320 + 3 + 5 * 8;
+    b_write(&mut m, 0xd040, 0xa5);
+    b_write(&mut m, 0xd043, 0x5a);
+    assert_eq!(m.board.chip[0x4000 + at], 0xa5);
+    assert_eq!(m.board.chip[0x1_6000 + at], 0x5a);
+    m.board.chip[0x4000 + at] = 0x11;
+    assert_eq!(m.board.read(cpu(0xd040)), 0x11);
+    assert_eq!(m.board.peek(0x0ffd_3040), 0x11);
+    // H640, the 128 KB from $40000; the C64 personality has no ports.
+    b_write(&mut m, 0xd031, 0x80);
+    m.board.vic.regs[0x7c] = 2;
+    b_write(&mut m, 0xd040, 0x77);
+    assert_eq!(m.board.chip[0x4_4000 + 2 * 640 + 3 + 40], 0x77);
+    b_write(&mut m, 0xd02f, 0);
+    b_write(&mut m, 0xd040, 0x99);
+    assert_eq!(m.board.chip[0x4_4000 + 2 * 640 + 3 + 40], 0x77);
+}
+
 /// BASIC 65's screens: planes in banks 4 and 5 (BITPBANK 2), 400 lines
 /// from two blocks.
 #[test]
