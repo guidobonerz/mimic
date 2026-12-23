@@ -5,7 +5,7 @@
 //! machine key = column × 8 + row), so a character is typed as on the
 //! C64: letters in either case without SHIFT (upper case in the power-on
 //! character set), `!"#$%&'()` as the shifted digits 1 to 9, `< > ? [ ]`
-//! as the shifted `, . / : ;`.
+//! as the shifted `, . / : ;`, `^` and `_` as the keys ↑ and ←.
 
 use mimic_core::input::{typed_chars, TimedInput, TypeTiming};
 
@@ -31,8 +31,8 @@ const MATRIX: [&[u8; 8]; 8] = [
     b"7YG8BHUV",
     b"9IJ0MKON",
     b"+PL-.:@,",
-    b"\\*;~~=~/",
-    b"1~~2 ~Q~",
+    b"\\*;~~=^/",
+    b"1_~2 ~Q~",
 ];
 
 /// The key with the label `c`.
@@ -98,6 +98,8 @@ mod tests {
             Some(vec![keys::LSHIFT, keys::key(4, 0)])
         );
         assert_eq!(keys_for_char('='), Some(vec![keys::key(6, 5)]));
+        assert_eq!(keys_for_char('^'), Some(vec![keys::key(6, 6)]));
+        assert_eq!(keys_for_char('_'), Some(vec![keys::key(7, 1)]));
         assert_eq!(keys_for_char('~'), None);
     }
 }

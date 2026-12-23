@@ -1032,8 +1032,10 @@ SAA5050).""")
 h2("MEGA65")
 p("""Der MEGA65 startet sein ROM direkt (noch ohne Hypervisor): die 128 KB
 große `mega65.rom` im Ordner `mega65` des ROM-Ordners, die MEGA65 Open ROMs
-oder das offizielle ROM 920xxx (bisher sind nur die Open ROMs von 2021
-erprobt; ihr BASIC beantwortet Zahlen mit „?NOT IMPLEMENTED ERROR“).
+oder das offizielle ROM (erprobt: 920413 mit BASIC 65 und `GO64`; das BASIC
+der Open ROMs von 2021 beantwortet Zahlen mit „?NOT IMPLEMENTED ERROR“).
+Im offiziellen ROM ist Laufwerk 8 das interne; `SET DISK 8 TO 10` gibt die 8
+für die 1541 frei.
 `--disk` nimmt ein D64 für Laufwerk 8 am seriellen Bus (eine echte 1541 mit
 dem 1541-DOS-ROM in `drives`), ein D81 für das interne Laufwerk, ein rohes
 SD-Kartenabbild für die SD-Karte.""")
@@ -1042,6 +1044,8 @@ table(["Option", "Werte"], [
     ["`port1`, `port2`", "`joystick` (Standard in Port 2), `paddles`, `mouse1351`, "
      "`amigamouse`, `stmouse`, `cx22`, die Keypads, `none`"],
     ["`drive8`", "`1541`, `1571`, `1581` (echtes Laufwerk, braucht sein DOS-ROM), `virtual`, `none`"],
+    ["`rtc`", "der Start der Uhr, etwa `2026-12-22T10:20` (Standard 2000-01-01), oder `host`: "
+     "die Zeit des Rechners (braucht das Netz)"],
     ["`roms`", "`stub`: ein kleines Test-ROM von mimic"],
 ], [0.22, 0.78])
 p("""Tasten: die Pfeiltasten sind die vier Cursortasten, Esc = ESC, Tab = TAB,

@@ -17,9 +17,20 @@ fn machine(
     options: &[(&str, &str)],
 ) -> (Box<dyn Machine>, SharedFiles) {
     let dir = media_backends::roms::env_dir().expect("no ROM folder");
+    let roms = media_backends::roms::load(&dir, id).expect("ROMs");
+    machine_with(id, model, options, roms)
+}
+
+/// The same with these ROMs.
+fn machine_with(
+    id: &str,
+    model: Option<&str>,
+    options: &[(&str, &str)],
+    roms: std::collections::BTreeMap<String, Vec<u8>>,
+) -> (Box<dyn Machine>, SharedFiles) {
     let mut config = MachineConfig {
         model: model.map(String::from),
-        roms: media_backends::roms::load(&dir, id).expect("ROMs"),
+        roms,
         ..MachineConfig::default()
     };
     config.options.insert("printer".into(), "on".into());
@@ -269,4 +280,31 @@ fn ql_prints_through_ser1() {
     type_text(m, "OPEN #3,ser1: PRINT #3,\"MIMIC\": CLOSE #3\n");
     let data = printed(m, &files);
     assert!(has(&data, "MIMIC"), "{:?}", String::from_utf8_lossy(&data));
+}
+
+/// The MEGA65's official ROM (`mega65/official-*.rom`): device 4 on the
+/// serial bus.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn mega65_prints_on_the_serial_bus() {
+    let dir = media_backends::roms::env_dir().expect("no ROM folder");
+    let rom = std::fs::read_dir(dir.join("mega65"))
+        .expect("the MEGA65's ROM folder")
+        .filter_map(|e| Some(e.ok()?.path()))
+        .find(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+            n.starts_with("official-") && n.ends_with(".rom")
+        })
+        .expect("no official MEGA65 ROM");
+    let mut roms = media_backends::roms::load(&dir, "mega65").expect("ROMs");
+    roms.insert("mega65-rom".into(), std::fs::read(rom).unwrap());
+    let (mut m, files) = machine_with("mega65", None, &[], roms);
+    run(m.as_mut(), 200);
+    type_text(m.as_mut(), "OPEN 4,4:PRINT#4,\"MIMIC\";2^10:CLOSE 4\n");
+    let data = printed(m.as_mut(), &files);
+    let png = mimic_preview::encode_png(&m.framebuffer());
+    let shot = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("printer-mega65.png");
+    std::fs::write(&shot, png).unwrap();
+    let text = String::from_utf8_lossy(&data).to_uppercase();
+    assert!(text.contains("MIMIC 1024"), "{text:?}");
 }

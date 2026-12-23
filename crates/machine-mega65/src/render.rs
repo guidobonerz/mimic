@@ -33,13 +33,25 @@
 //! Y 50 the display area's top left corner as on the C64 (a sprite starts
 //! the line after its Y). Pointers: a byte each at `$D06C`–`$D06E`, the
 //! image at the VIC bank + 64 × pointer. Collisions set `$D01E`/`$D01F`
-//! and the interrupt flags 2 and 1. The border hides them.
+//! and the interrupt flags 2 and 1. The border hides them. Their colours
+//! come from the sprite palette bank (`$D070` bits 3–2).
+//!
+//! **The VIC-IV's sprites**, each by a bit per sprite: 16 colours
+//! (SPR16EN `$D06B`: 16 pixels of 4 bits, palette entry 16 × sprite +
+//! nybble, 128 more with its SPRBPMEN bit; the nybble equal to the
+//! sprite's colour register is transparent), 64 pixels wide (SPRX64EN
+//! `$D057`; both take 8 bytes a row), SPRHGHT rows (`$D056`, SPRHGTEN
+//! `$D055`), tiled to the right edge (SPRTILEN `$D04D`/`$D04F` bits 7–4),
+//! physical lines (SPRENV400 `$D076`, Y bits 8 and 9 in `$D077`/`$D078`);
+//! for all of them physical pixels (SPRH640 `$D054` bit 4, X bit 9 in
+//! `$D05F`) and 16-bit pointers to any 64 bytes (SPRPTR16 `$D06E` bit 7).
+//! In H640 and V400 a position is twice the VIC-II's (an assumption).
 //!
 //! **Bitplanes** (VIC-III, `$D031` bit 4): see [`bitplanes`] (the C65
 //! specification's "BitPlane mode" and "Display Address Translator").
 //!
-//! Not yet: the VIC-IV's sprite extensions (16 colours, H640, sizes, 16-bit
-//! pointers), bitplane attributes, H1280, the DAT ports at `$D040`–`$D047`,
+//! Not yet: sprites that modify the bitplanes (SPRBPMEN without 16
+//! colours), SPRYADJ, bitplane attributes, 16-colour bitplanes, H1280, the DAT ports at `$D040`–`$D047`,
 //! the raster rewrite buffer beyond GOTOX,
 //! alpha blending, CHRXSCL/CHRYSCL other than the hot registers' values,
 //! NTSC.
@@ -103,7 +115,8 @@ pub fn line(b: &Board, y: u16, blink: bool, out: &mut [Rgb8]) -> (u8, u8) {
     } else {
         text(b, y, blink, out, &mut fg, (left, right), &colours);
     }
-    sprites(b, y, out, &fg, (left, right), &colours)
+    let sprite_colours = v.colours(usize::from(r[0x70] >> 2 & 3));
+    sprites(b, y, out, &fg, (left, right), &sprite_colours)
 }
 
 /// The text or bitmap of the line; `fg` marks the foreground pixels.
@@ -299,14 +312,14 @@ fn text(
 }
 
 /// The VIC-III bitplanes (`$D031` bit 4 overrides the other modes): up to
-/// eight planes (`$D032` enables), 320 or 640 pixels (H640; 640 uses
-/// planes 0–3), 200 lines or with V400 400; each plane laid out in 8 × 8
-/// cells like a VIC-II bitmap; even planes in bank 0, odd in bank 1, the
-/// address registers (`$D033`–`$D03A`) selecting an 8 KB block (bits
-/// 1–3, or a 16 KB block with H640) for the even scan lines and with INT
-/// and V400 (bits 5–7) for the odd ones. The colour is the planes' bits
-/// (plane 0 the lowest), each XORed with `$D03B`; plane 2 is the
-/// foreground for sprites.
+/// eight planes (`$D032` enables), 320 or 640 pixels (H640), 200 lines or
+/// with V400 400; each plane laid out in 8 × 8 cells like a VIC-II bitmap;
+/// even planes in the first, odd in the second 64 KB of the 128 KB bank
+/// BITPBANK (`$D07C` bits 2–0) selects; the address registers
+/// (`$D033`–`$D03A`) select an 8 KB block (bits 1–3, or a 16 KB block with
+/// H640) for the even scan lines and with V400 (bits 5–7) for the odd
+/// ones. The colour is the planes' bits (plane 0 the lowest), each XORed
+/// with `$D03B`; plane 2 is the foreground for sprites.
 fn bitplanes(
     b: &Board,
     y: u16,
@@ -319,24 +332,21 @@ fn bitplanes(
     let r = &v.regs;
     let h640 = r[0x31] & 0x80 != 0;
     let v400 = r[0x31] & 0x08 != 0;
-    let interlace = v400 && r[0x31] & 0x01 != 0;
     let texty = v.reg16(0x4e);
     if y < texty {
         return;
     }
-    let lines: u16 = if v400 && !interlace { 400 } else { 200 };
-    let line_h: u16 = if v400 && !interlace { 1 } else { 2 };
-    let py = (y - texty) / line_h;
-    if py >= lines {
+    let py = (y - texty) / 2;
+    if py >= 200 {
         return;
     }
-    let odd = interlace && (y - texty) % 2 == 1;
+    let odd = v400 && (y - texty) % 2 == 1;
     let (width, px_w): (u32, usize) = if h640 { (640, 1) } else { (320, 2) };
-    let planes = if h640 { 4 } else { 8 };
     let cells = width / 8;
     let row_off = u32::from(py / 8) * cells * 8 + u32::from(py % 8);
+    let bank = u32::from(r[0x7c] & 7) << 17;
     let mut base = [0u32; 8];
-    for (p, a) in base.iter_mut().enumerate().take(planes) {
+    for (p, a) in base.iter_mut().enumerate() {
         let reg = r[0x33 + p];
         let field = if odd { reg >> 5 } else { reg >> 1 } & 7;
         let block = if h640 {
@@ -344,14 +354,14 @@ fn bitplanes(
         } else {
             u32::from(field) * 0x2000
         };
-        *a = if p % 2 == 1 { 0x1_0000 } else { 0 } + block;
+        *a = bank + if p % 2 == 1 { 0x1_0000 } else { 0 } + block;
     }
     let (enable, complement) = (r[0x32], r[0x3b]);
     let textx = usize::from(v.reg16(0x4c));
     for cx in 0..cells {
         let mut bytes = [0u8; 8];
         for p in 0..8 {
-            let data = if p < planes && enable & (1 << p) != 0 {
+            let data = if enable & (1 << p) != 0 {
                 ram(b, base[p] + row_off + cx * 8)
             } else {
                 0
@@ -376,7 +386,7 @@ fn bitplanes(
     }
 }
 
-/// The VIC-II sprites of the line over the text; the collision bits.
+/// The sprites of the line over the text; the collision bits.
 fn sprites(
     b: &Board,
     y: u16,
@@ -390,74 +400,104 @@ fn sprites(
     if enabled == 0 {
         return (0, 0);
     }
-    // The VIC-II raster of this physical line.
-    let raster = (y + FIRST_PHYSICAL) / 2;
+    let physical = y + FIRST_PHYSICAL;
     let bank = u32::from(3 - (b.vic.cia2_pa & 3)) * 0x4000;
     let pointers = u32::from(r[0x6c]) | u32::from(r[0x6d]) << 8 | u32::from(r[0x6e] & 0x7f) << 16;
+    let ptr16 = r[0x6e] & 0x80 != 0;
+    let h640 = r[0x54] & 0x10 != 0;
+    let tiled = r[0x4d] >> 4 | r[0x4f] & 0xf0;
+    let modify = r[0x49] >> 4 | r[0x4b] & 0xf0;
     // Which sprite owns each pixel (bit per sprite), for collisions.
     let mut owner = [0u8; WIDTH];
     let (mut ss, mut sd) = (0u8, 0u8);
+    // From 7 to 0: a lower number lies on top, except where it is behind
+    // the foreground.
     for s in (0..8usize).rev() {
         let bit = 1u8 << s;
         if enabled & bit == 0 {
             continue;
         }
+        let on = |reg: usize| r[reg] & bit != 0;
         let sy = u16::from(r[1 + 2 * s]);
-        let yexp = r[0x17] & bit != 0;
-        let height = if yexp { 42 } else { 21 };
-        let d = raster.wrapping_sub(sy + 1) & 0xff;
-        if d >= height {
+        let d = if on(0x76) {
+            // SPRENV400: positions and rows count physical lines.
+            let sy = sy | u16::from(on(0x77)) << 8 | u16::from(on(0x78)) << 9;
+            physical.wrapping_sub(sy + 2) & 0x3ff
+        } else {
+            (physical / 2).wrapping_sub(sy + 1) & 0xff
+        };
+        let srow = if on(0x17) { d / 2 } else { d };
+        let height = if on(0x55) { u16::from(r[0x56]) } else { 21 };
+        if srow >= height {
             continue;
         }
-        let srow = u32::from(if yexp { d / 2 } else { d });
-        let ptr = u32::from(ram(b, pointers + s as u32));
-        let data = bank + ptr * 64 + srow * 3;
-        let bits = u32::from(ram(b, data)) << 16
-            | u32::from(ram(b, data + 1)) << 8
-            | u32::from(ram(b, data + 2));
-        let sx = i32::from(r[2 * s]) | if r[0x10] & bit != 0 { 256 } else { 0 };
-        let x0 = i32::from(LEFT) + 2 * (sx - 24);
-        let xexp = r[0x1d] & bit != 0;
-        let mcm = r[0x1c] & bit != 0;
-        let behind = r[0x1b] & bit != 0;
+        let full = on(0x6b);
+        let wide = full || on(0x57);
+        let tile = tiled & bit != 0;
+        let base = if ptr16 {
+            let at = pointers + 2 * s as u32;
+            (u32::from(ram(b, at)) | u32::from(ram(b, at + 1)) << 8) * 64
+        } else {
+            bank + u32::from(ram(b, pointers + s as u32)) * 64
+        };
+        let data = base + u32::from(srow) * if wide { 8 } else { 3 };
+        let bits = (0..8).fold(0u64, |acc, i| acc << 8 | u64::from(ram(b, data + i)));
+        let width = match (full, wide) {
+            (true, _) => 16,
+            (_, true) => 64,
+            _ => 24,
+        };
+        let sx = i32::from(r[2 * s]) | i32::from(on(0x10)) << 8;
+        let (x0, unit) = if h640 {
+            let sx = sx | i32::from(on(0x5f)) << 9;
+            (i32::from(LEFT) + sx - 48, 1)
+        } else {
+            (i32::from(LEFT) + 2 * (sx - 24), 2)
+        };
+        let scale = if on(0x1d) { 2 * unit } else { unit };
+        let mcm = on(0x1c);
+        let behind = on(0x1b);
         let colour = col8(b, r[0x27 + s]);
         let (mc0, mc1) = (col8(b, r[0x25]), col8(b, r[0x26]));
-        let scale = if xexp { 4 } else { 2 };
-        for px in 0..24u32 {
-            let c = if mcm {
-                match bits >> (22 - (px & !1)) & 3 {
+        // Sprite pixel `px`: None is transparent.
+        let pixel = |px: u32| -> Option<u8> {
+            if full {
+                let n = (bits >> (60 - 4 * (px & 15))) as u8 & 0x0f;
+                let high = if modify & bit != 0 { 0x80 } else { 0 };
+                (n != colour & 0x0f).then_some(high | (s as u8) << 4 | n)
+            } else if mcm {
+                match bits >> (62 - (px & 0x3e)) & 3 {
                     0 => None,
                     1 => Some(mc0),
                     2 => Some(colour),
                     _ => Some(mc1),
                 }
             } else {
-                (bits >> (23 - px) & 1 != 0).then_some(colour)
-            };
-            let Some(c) = c else {
+                (bits >> (63 - (px & 63)) & 1 != 0).then_some(colour)
+            }
+        };
+        let end = if tile {
+            right as i32
+        } else {
+            (x0 + width * scale).min(right as i32)
+        };
+        for xx in x0.max(left as i32)..end {
+            let Some(c) = pixel(((xx - x0) / scale) as u32) else {
                 continue;
             };
-            for k in 0..scale {
-                let xx = x0 + px as i32 * scale + k;
-                if xx < left as i32 || xx >= right as i32 {
+            let xx = xx as usize;
+            if owner[xx] != 0 {
+                ss |= owner[xx] | bit;
+            }
+            owner[xx] |= bit;
+            if fg[xx] {
+                sd |= bit;
+                if behind {
                     continue;
                 }
-                let xx = xx as usize;
-                if owner[xx] != 0 {
-                    ss |= owner[xx] | bit;
-                }
-                owner[xx] |= bit;
-                if fg[xx] {
-                    sd |= bit;
-                    if behind {
-                        continue;
-                    }
-                }
-                out[xx] = colours[usize::from(c)];
             }
+            out[xx] = colours[usize::from(c)];
         }
     }
-    // Sprites drawn from 7 to 0: a lower number lies on top, except where
-    // it is behind the foreground.
     (ss, sd)
 }

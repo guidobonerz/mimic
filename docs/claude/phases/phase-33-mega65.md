@@ -22,11 +22,23 @@ Part of the project's instructions for Claude Code; the core is `CLAUDE.md` at t
 - M4 Input and sound: the MEGA65 keyboard matrix (with the C65 extra keys), joysticks, paddles, the 1351 mouse; four SIDs.
 - M5 The math unit (multiplier, divider), the hypervisor services the ROMs call in direct start (DMAgic moved to M2).
 - M6 Storage: the F011 floppy controller with D81 images (internal drive), the SD card controller with an image, the IEC bus with a 1541 (`drives-cbm`).
-- M7 The official ROM 920xxx (BASIC 65, the monitor), the C64 mode (`GO64`). (Deferred by the user until the ROM is there; the Commodore 65 model dropped.)
+- M7 The official ROM 920xxx (BASIC 65, the monitor), the C64 mode (`GO64`). (Deferred by the user until the ROM was there; built 2026-12-22. The Commodore 65 model dropped.)
 - M8 The hypervisor boot path (Hyppo from an SD card image, with it its SD card file services and disk image attach), the freezer.
 - M9 Frontends, debugger targets and graphics views, docs, screenshot. Gate.
 
 ## Status
+
+2026-12-22: **M7 built: the official ROM 920413 works** (tests `official_rom_*` in `mega65_boot`, `mega65_prints_on_the_serial_bus` in `printers`; they take `EMU_MEGA65_ROM`, else `mega65/official-*.rom` of the ROM folder). By test: BASIC 65 to READY., arithmetic, DT$, JOY, a program saved to, listed on and run from a D81; a `SCREEN 640,400,3` picture against its reference hash (checked by eye) with a savestate that goes on the same; `SET DISK 8 TO 10` gives unit 8 to the true 1541 (units 8 and 9 are the internal drives otherwise), which lists and runs a D64; `GO64` and a C64 BASIC program; `OPEN 4,4` prints. By eye only: MONITOR (M, D, A, X), 320 × 200 × 4, SPRITE/MOVSPR, PLAY, PRINT USING, WINDOW, KEY.
+Found and fixed on the way:
+- Bitplanes: BITPBANK (`$D07C` bits 0–2) picks the 128 KB bank (BASIC 65 draws in banks 4 and 5); V400 always takes even and odd lines from separate blocks; all 8 planes with H640.
+- VIC-IV sprites: 16 colours (`$D06B`), 64 pixels wide (`$D057`), height (`$D055`/`$D056`), tiled (`$D04D`/`$D04F`), V400 and H640 positions, 16-bit pointers, the sprite palette bank (`$D070` bits 2–3). My assumption, to be measured: H640/V400 positions are twice the VIC-II's.
+- The hot registers start the text 2 pixels further left with H640 (the ROMs set XSCROLL 1); the Open ROMs' reference picture changed with it (checked by eye).
+- The real-time clock and its NVRAM (`rtc.rs`, `$FFD7110`–`$FFD717F`). My decision: it runs on emulated time from 2000-01-01, so runs repeat; `--option rtc=YYYY-MM-DD[THH:MM[:SS]]` or `rtc=host` (the host's time through the network services) sets it. Savestate version 2; version 1 still loads.
+- The pots at `$D620`–`$D623` (read as 0 before, so `JOY` saw extra buttons).
+- Print jobs never came out without a debugger: the fast loop did not tell the printer of a field's end.
+- Typing `^` and `_`.
+Seen, not cleared up: `PAINT 160,120,2,2` filled nothing (perhaps my choice of point and mode); `HEADER`, `COPY` and `SCRATCH` were not tried properly.
+**Gate:** ROMs, D81 and C64 mode are met; the measurements on the user's MEGA65 are open. Open besides: M8 (waits for `HICKUP.M65`); NTSC, attic RAM, SPRBPMEN without 16 colours, SPRYADJ, bitplane attributes, 16-colour bitplanes and the rest of M3–M6's open items below; BASIC 65 for the BASIC debugger (Phase 35), no longer blocked.
 
 2026-12-12: **the official ROM 920413 is there** (`~/.mimic/roms/mega65/official-920413.rom`, built by the user's request from C64 Forever's `c-65-19910828.rom` and the user's `920413.bdf`; named so that the ROM search does not pick it over the Open ROMs — start with `--rom mega65-rom=FILE`). First try, nothing changed for it: it boots to "BASIC 65 V920413" and READY., `RUN"*"` loads the demo "Shades 65" from a D81 in the internal drive (F011) and it runs with the right picture, no debugger needed. M7 is no longer blocked by the missing ROM.
 

@@ -18,7 +18,8 @@
 //! clock.
 //!
 //! Options: `roms`: "stub" ([`stub`]); `board`: "r1" to "r15", the model ID
-//! at `$D629` (default "r3", the MEGA65 R3); `port1`, `port2`: the control
+//! at `$D629` (default "r3", the MEGA65 R3); `rtc`: the clock's start,
+//! `YYYY-MM-DD[THH:MM[:SS]]` or "host" ([`rtc`]); `port1`, `port2`: the control
 //! ports' devices as on the C64 ("joystick", "paddles", "mouse1351", the
 //! proportional mice and keypads, "none"; default: a joystick in port 2).
 //!
@@ -41,6 +42,7 @@ pub mod hyper;
 pub mod keyboard;
 pub mod keytable;
 pub mod render;
+pub mod rtc;
 pub mod storage;
 pub mod stub;
 #[cfg(test)]
@@ -208,6 +210,9 @@ pub struct Mega65 {
     /// Master clocks the CPU still waits for a DMA job.
     stall: u32,
     field_done_pending: bool,
+    /// Option `rtc=host`: the clock takes the host's time when the frontend
+    /// lends it.
+    rtc_host: bool,
 }
 
 fn load_rom(config: &MachineConfig) -> Result<Vec<u8>, ConfigError> {
@@ -234,6 +239,7 @@ impl Mega65 {
             Some(other) => return Err(ConfigError::UnknownModel(other.into())),
         }
         let mut model_id = 3;
+        let (mut clock, mut rtc_host) = (0, false);
         let option = |name: &str| config.options.get(name).map(String::as_str);
         let port1 = devices_input::control_port_option("port1", option("port1"), "none", true)?;
         let port2 = devices_input::control_port_option("port2", option("port2"), "joystick", true)?;
@@ -241,6 +247,12 @@ impl Mega65 {
             match k.as_str() {
                 "roms" if v == "stub" => {}
                 "port1" | "port2" | "drive8" | "printer" | "printermodel" => {}
+                "rtc" if v == "host" => rtc_host = true,
+                "rtc" => {
+                    clock = rtc::parse(v).ok_or_else(|| {
+                        ConfigError::Invalid(format!("rtc '{v}' (YYYY-MM-DD[THH:MM[:SS]] or host)"))
+                    })?;
+                }
                 "board" => {
                     model_id = v
                         .strip_prefix('r')
@@ -285,13 +297,18 @@ impl Mega65 {
             stall: 0,
             fb: vec![Rgb8::default(); (WIDTH * HEIGHT) as usize],
             field_done_pending: false,
+            rtc_host,
         };
+        m.board.rtc = rtc::Rtc::new(clock);
         m.power_on();
         Ok(m)
     }
 
     fn power_on(&mut self) {
+        // The clock and its NVRAM have a battery.
+        let rtc = std::mem::take(&mut self.board.rtc);
         self.board = Board::new(&self.rom);
+        self.board.rtc = rtc;
         self.board.model_id = self.model_id;
         self.cpu = Cpu45gs02::new();
         self.reset_cpu();
@@ -359,6 +376,9 @@ impl Mega65 {
             if self.raster == LINES {
                 self.raster = 0;
                 self.fields += 1;
+                if let Some(p) = &mut self.printer {
+                    p.printer.frame();
+                }
                 self.board.frame_end();
                 self.board.cia1.tod_tick();
                 self.board.cia2.tod_tick();
@@ -535,9 +555,6 @@ impl Mega65 {
                 }
             }
             if field {
-                if let Some(p) = &mut self.printer {
-                    p.printer.frame();
-                }
                 return Some(StopReason::FrameDone);
             }
             if result.is_some() {
@@ -613,7 +630,8 @@ impl Mega65 {
 }
 
 const STATE_TAG: [u8; 4] = *b"M65S";
-const STATE_VERSION: u16 = 1;
+/// 2: the clock chip.
+const STATE_VERSION: u16 = 2;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -1060,6 +1078,12 @@ impl Machine for Mega65 {
         if let Some(p) = &mut self.printer {
             p.printer.attach(&host);
         }
+        if let (true, Some(net)) = (self.rtc_host, &host.net) {
+            let t = net.lock().unwrap_or_else(|e| e.into_inner()).time();
+            // Local time; the clock counts from 2000-01-01.
+            let s = t.unix_secs + i64::from(t.utc_offset_secs) - 946_684_800;
+            self.board.rtc.set(u64::try_from(s).unwrap_or(0));
+        }
     }
 
     fn save_state(&self) -> Vec<u8> {
@@ -1081,6 +1105,7 @@ impl Machine for Mega65 {
             w.u8(self.hyper.error);
             self.board.save(w);
             self.input.save(w);
+            self.board.rtc.save(w);
         });
         self.cpu.save(&mut w);
         if let Some(d) = &self.drive {
@@ -1091,7 +1116,7 @@ impl Machine for Mega65 {
 
     fn load_state(&mut self, s: &[u8]) -> Result<(), StateError> {
         let mut r = StateReader::new(s);
-        let (_, mut c) = r.chunk(STATE_TAG, STATE_VERSION)?;
+        let (version, mut c) = r.chunk(STATE_TAG, STATE_VERSION)?;
         let clocks = c.u64()?;
         let line_clock = c.u32()?;
         let raster = c.u32()?;
@@ -1121,6 +1146,9 @@ impl Machine for Mega65 {
         board.storage.put_media(media);
         let mut input = InputQueue::default();
         input.load(&mut c)?;
+        if version >= 2 {
+            board.rtc.load(&mut c)?;
+        }
         let mut cpu = Cpu45gs02::new();
         cpu.load(&mut r)?;
         if let Some(d) = &mut self.drive {

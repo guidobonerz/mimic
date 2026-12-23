@@ -429,6 +429,7 @@ fn hot_registers_set_the_display_geometry() {
     m.board.write(cpu(0xd031), 0x88);
     let v = &m.board.vic;
     assert_eq!((v.regs[0x58], v.regs[0x5e], v.regs[0x7b]), (80, 80, 49));
+    assert_eq!(v.reg16(0x4c), 38, "2 pixels left with XSCROLL 0");
     // HOTREG clear: no update until it is set again.
     m.board.write(cpu(0xd05d), 0x00);
     m.board.write(cpu(0xd018), 0x25);
@@ -456,6 +457,7 @@ fn text_pixels_in_40_and_80_columns() {
     assert_eq!(render_line(&m, 89)[40], rom_colour(1));
     assert_eq!(render_line(&m, 90)[40], rom_colour(6));
     // H640: one physical pixel a character pixel; V400: a line a row.
+    m.board.write(cpu(0xd016), 0xc9);
     m.board.write(cpu(0xd031), 0x88);
     let l = render_line(&m, 88);
     assert_eq!((l[40], l[41]), (rom_colour(1), rom_colour(6)));
@@ -613,6 +615,106 @@ fn vic_iii_bitplanes_combine_planes_in_cells() {
     assert_eq!(render_line(&m, 88)[46], rom_colour(8));
 }
 
+/// BASIC 65's screens: planes in banks 4 and 5 (BITPBANK 2), 400 lines
+/// from two blocks.
+#[test]
+fn bitplanes_from_another_128k_with_even_and_odd_blocks() {
+    let mut m = video();
+    let b = &mut m.board;
+    b.vic.regs[0x31] = 0x99; // H640, BPM, V400, INT
+    b.vic.regs[0x16] = 0xc9;
+    b.vic.regs[0x32] = 0x81;
+    b.vic.regs[0x33] = 0xc8; // odd lines block 6, even ones 4
+    b.vic.regs[0x3a] = 0xc8; // plane 7: H640 shows all eight
+    b.vic.regs[0x7c] = 2;
+    b.vic.hot();
+    b.chip[0x4_8000] = 0x80;
+    b.chip[0x5_8000] = 0x80;
+    b.chip[0x4_c000] = 0x40;
+    b.vic.palette[0][0][0x81] = 0x01;
+    let even = render_line(&m, 88);
+    assert_eq!(even[40].r, 0x10, "colour $81");
+    assert_eq!(even[41], rom_colour(0));
+    let odd = render_line(&m, 89);
+    assert_eq!([odd[40], odd[41]], [0, 1].map(rom_colour));
+}
+
+#[test]
+fn viciv_sprites_16_colours_sizes_tiles_and_native_pixels() {
+    let mut m = video();
+    let b = &mut m.board;
+    // Sprite 1, 16-bit pointer to $4_0000, 16 colours, colour 0
+    // transparent, its own palette bank 1.
+    b.vic.regs[0x6c..0x6f].copy_from_slice(&[0x00, 0x30, 0x80]);
+    b.chip[0x3002..0x3004].copy_from_slice(&[0x00, 0x10]);
+    b.chip[0x4_0000..0x4_0008].copy_from_slice(&[0x12, 0x03, 0, 0, 0, 0, 0, 0x04]);
+    b.chip[0x4_0008] = 0x50; // row 1
+    b.vic.regs[0x70] = 0x04;
+    b.vic.palette[1][0][0x10..0x16].copy_from_slice(&[0, 1, 2, 3, 4, 5]);
+    b.vic.regs[0x02] = 24;
+    b.vic.regs[0x03] = 50;
+    b.vic.regs[0x6b] = 2;
+    b.vic.regs[0x15] = 2;
+    let red = |l: &[Rgb8], x: usize| l[x].r >> 4;
+    let l = render_line(&m, 88);
+    assert_eq!([40, 42, 46, 70].map(|x| red(&l, x)), [1, 2, 3, 4]);
+    assert_eq!((l[44], l[72]), (rom_colour(6), rom_colour(6)), "background");
+    assert_eq!(red(&render_line(&m, 90), 40), 5);
+    // Tiled: again 16 pixels on.
+    m.board.vic.regs[0x4d] = 0x20;
+    let l = render_line(&m, 88);
+    assert_eq!([72, 74, 104].map(|x| red(&l, x)), [1, 2, 1]);
+    // Physical pixels and lines: twice the coordinates.
+    let r = &mut m.board.vic.regs;
+    r[0x4d] = 0;
+    r[0x54] |= 0x10;
+    r[0x76] = 2;
+    r[0x02] = 48;
+    r[0x03] = 100;
+    let l = render_line(&m, 88);
+    assert_eq!([40, 41, 43, 55].map(|x| red(&l, x)), [1, 2, 3, 4]);
+    assert_eq!(red(&render_line(&m, 89), 40), 5);
+    // One row high.
+    let r = &mut m.board.vic.regs;
+    r[0x55] = 2;
+    r[0x56] = 1;
+    assert_eq!(render_line(&m, 89)[40], rom_colour(6));
+    // 64 pixels wide in one colour.
+    let r = &mut m.board.vic.regs;
+    r[0x6b] = 0;
+    r[0x57] = 2;
+    r[0x28] = 0x15;
+    m.board.vic.personality = vic::Personality::Mega65;
+    m.board.chip[0x4_0007] = 0x01;
+    assert_eq!(red(&render_line(&m, 88), 40 + 63), 5);
+}
+
+#[test]
+fn the_clock_reads_through_the_bus_and_survives_a_reset() {
+    let mut config = MachineConfig::default();
+    config.options.insert("roms".into(), "stub".into());
+    config
+        .options
+        .insert("rtc".into(), "2026-12-22T10:20:30".into());
+    let mut m = Mega65::new(&config).unwrap();
+    m.board.write(0x0ffd_7140, 0x55);
+    m.reset(ResetKind::Hard);
+    assert_eq!(m.board.read(0x0ffd_7114), 0x12);
+    assert_eq!(m.board.read(0x0ffd_7112), 0x90);
+    assert_eq!(m.board.read(0x0ffd_7140), 0x55);
+    let mut dbg = DebugHooks::new();
+    for _ in 0..51 {
+        m.run_frame(&mut dbg);
+    }
+    assert_eq!(m.board.read(0x0ffd_7110), 0x31);
+    let state = m.save_state();
+    let mut n = Mega65::new(&config).unwrap();
+    n.load_state(&state).unwrap();
+    assert_eq!(n.board.rtc, m.board.rtc);
+    config.options.insert("rtc".into(), "2026-13-01".into());
+    assert!(Mega65::new(&config).is_err());
+}
+
 fn key(m: &mut Mega65, k: u16, down: bool) {
     m.apply_input(TimedInput {
         at: m.now(),
@@ -760,6 +862,12 @@ fn joysticks_on_cia1_and_paddles_on_the_sids() {
     }
     assert_eq!(b.read(cpu(0xd419)), 0);
     assert_eq!(b.read(cpu(0xd41a)), 0xff);
+    // $D620-$D623 need no switching.
+    b.vic.personality = vic::Personality::Mega65;
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| b.read(cpu(0xd620 + i))),
+        [0, 0xff, 0, 0xff]
+    );
 }
 
 #[test]
@@ -1147,6 +1255,20 @@ fn a_printer_on_the_serial_bus_answers_atn() {
     assert!(m.board.iec.data, "the printer answers ATN");
     let s = m.save_state();
     m.load_state(&s).unwrap();
+    // The job comes out after a pause without data, also in the loop that
+    // runs without a debugger.
+    let host = mimic_core::host::HostServices::new(
+        None,
+        Some(Box::new(mimic_core::host::MemFileHost::new())),
+    );
+    let files = host.files.clone().unwrap();
+    m.attach_host(host);
+    let _ = mimic_core::host::lock(&files).mkdir("/Printer");
+    m.printer.as_mut().unwrap().printer.feed(b'X');
+    frames(&mut m, 200);
+    assert!(mimic_core::host::lock(&files)
+        .stat("/Printer/print-001.prn")
+        .is_ok());
     // Without a printer (and without a drive) nobody answers.
     let mut m = stub();
     frames(&mut m, 1);

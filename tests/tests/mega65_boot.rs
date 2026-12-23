@@ -41,7 +41,8 @@ fn screen(m: &mut dyn Machine) -> String {
     let step = u32::from(regs[0]) | u32::from(regs[1]) << 8;
     let base = u32::from(regs[8]) | u32::from(regs[9]) << 8 | u32::from(regs[10]) << 16;
     let mut out = String::new();
-    for row in 0..50 {
+    let rows = u32::from(phys(m, 0x0ffd_307b, 1)[0]).clamp(1, 50);
+    for row in 0..rows {
         for &c in &phys(m, base + row * step, step.min(80)) {
             let c = c & 0x7f;
             out.push(match c {
@@ -109,8 +110,8 @@ fn open_roms_start_screen_matches_its_reference() {
     assert_eq!(hash, OPEN_ROMS_REFERENCE, "picture hash {hash:016x}");
 }
 
-/// The reference picture's hash (2026-11-11).
-const OPEN_ROMS_REFERENCE: u64 = 0x3b44_55ea_502b_a2f5;
+/// The reference picture's hash (2026-12-22: H640 text 2 pixels further left).
+const OPEN_ROMS_REFERENCE: u64 = 0x24d4_a4c5_ade9_9a95;
 
 /// The C65 matrix keys (column × 8 + row) that type `c`, with SHIFT first
 /// where needed.
@@ -303,4 +304,220 @@ fn open_roms_load_from_a_1541() {
     }
     let t = screen(m);
     assert!(t.lines().any(|l| l.trim_end() == "IEC OK"), "{t}");
+}
+
+/// The official ROM: `EMU_MEGA65_ROM`, else the folder's first
+/// `mega65/official-*.rom`; `disk` goes into the internal drive.
+fn official(options: &[(&str, &str)], disk: Option<Vec<u8>>) -> Box<dyn Machine> {
+    let dir = media_backends::roms::env_dir().expect("no ROM folder");
+    let path = std::env::var_os("EMU_MEGA65_ROM")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let mut found: Vec<_> = std::fs::read_dir(dir.join("mega65"))
+                .ok()?
+                .filter_map(|e| Some(e.ok()?.path()))
+                .filter(|p| {
+                    let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
+                    n.starts_with("official-") && n.ends_with(".rom")
+                })
+                .collect();
+            found.sort();
+            found.pop()
+        })
+        .expect("no official MEGA65 ROM");
+    let mut roms = media_backends::roms::load(&dir, "mega65").expect("ROMs");
+    roms.insert("mega65-rom".into(), std::fs::read(path).unwrap());
+    let mut config = MachineConfig {
+        roms,
+        ..MachineConfig::default()
+    };
+    for (k, v) in options {
+        config.options.insert((*k).into(), (*v).into());
+    }
+    let mut m = mimic_machines::registry()
+        .create("mega65", &config)
+        .unwrap();
+    if let Some(data) = disk {
+        insert(m.as_mut(), "drive 0", data);
+    }
+    m
+}
+
+/// Put a disk image into the slot whose name starts with `slot`.
+fn insert(m: &mut dyn Machine, slot: &str, data: Vec<u8>) {
+    use mimic_core::media::{Media, MediaKind};
+    let slot = m
+        .media_slots()
+        .into_iter()
+        .find(|s| s.name.starts_with(slot))
+        .expect("the drive");
+    m.media_slot(slot.id)
+        .unwrap()
+        .insert(Media {
+            name: "test".into(),
+            kind: MediaKind::Disk,
+            backend: Box::new(media_backends::image::MemoryBackend { data }),
+        })
+        .unwrap();
+}
+
+/// Run until `text` is on the screen, `limit` frames at most; whether it is.
+fn run_until(m: &mut dyn Machine, text: &str, limit: u32) -> bool {
+    for _ in 0..limit.div_ceil(5) {
+        if screen(m).contains(text) {
+            return true;
+        }
+        run(m, 5);
+    }
+    screen(m).contains(text)
+}
+
+/// Type `text` and run until it is typed, then `after` frames more.
+fn enter(m: &mut dyn Machine, text: &str, after: u32) {
+    let (events, end) = m.typed_keys(text, m.now()).expect("typed keys");
+    for e in events {
+        m.input(e);
+    }
+    while m.now() < end {
+        run(m, 1);
+    }
+    run(m, after);
+}
+
+/// Save the picture under `EMU_SNAPSHOT_DIR`.
+fn snapshot(m: &dyn Machine, name: &str) {
+    if let Ok(d) = std::env::var("EMU_SNAPSHOT_DIR") {
+        let png = mimic_preview::encode_png(&m.framebuffer());
+        std::fs::write(std::path::Path::new(&d).join(name), png).unwrap();
+    }
+}
+
+/// BASIC 65 from the official ROM: numbers, a program listed and run, saved
+/// to and loaded from the internal drive's D81; the clock in TI$ and DT$.
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn official_rom_runs_basic_65_and_uses_a_d81() {
+    let disk = media::d64::D64::blank_d81(b"MIMIC", *b"65").to_bytes();
+    let mut m = official(&[("rtc", "2026-12-22T10:20:30")], Some(disk));
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "PRINT 2^10;DT$;JOY(2)\n", 5);
+    let t = screen(m);
+    assert!(t.contains(" 1024 22-DEC-2026  0"), "{t}");
+    enter(m, "10 PRINT 5/2\nDSAVE \"T\"\n", 30);
+    assert!(screen(m).contains("SAVING 0:T"), "{}", screen(m));
+    enter(m, "NEW\nSCNCLR\nDIR\n", 30);
+    let t = screen(m);
+    assert!(t.contains("\"T\" ") && t.contains("BLOCKS FREE"), "{t}");
+    enter(m, "SCNCLR\nRUN \"T\"\n", 40);
+    let t = screen(m);
+    assert!(t.lines().any(|l| l.trim_end() == " 2.5"), "{t}");
+}
+
+/// A BASIC 65 graphics screen (640 × 400, three bitplanes in banks 4 and
+/// 5) against its reference picture: a box, a circle and the diagonal from
+/// corner to corner, checked by eye, then fixed by its hash.
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn official_rom_graphics_match_their_reference() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(
+        m,
+        "10 SCREEN 640,400,3:LINE 0,0,639,399\n\
+         20 PEN 2:CIRCLE 320,200,150\n\
+         30 PEN 3:BOX 40,240,200,360,1\n\
+         40 GETKEY A$:SCREEN CLOSE\nRUN\n",
+        60,
+    );
+    snapshot(m, "mega65-basic65-screen.png");
+    let hash = picture_hash(m);
+    assert_eq!(hash, BASIC65_REFERENCE, "picture hash {hash:016x}");
+    // A savestate goes on the same way: the key closes the screen.
+    let state = m.save_state();
+    enter(m, " ", 30);
+    let after = (picture_hash(m), m.save_state());
+    m.load_state(&state).unwrap();
+    enter(m, " ", 30);
+    assert!(after == (picture_hash(m), m.save_state()), "the same again");
+    assert!(after.0 != hash, "the text screen is back");
+}
+
+const BASIC65_REFERENCE: u64 = 0x1d76_575d_eeaa_5bf5;
+
+/// The C64 mode: GO64, its question, BASIC V2 runs a program.
+#[test]
+#[ignore = "needs the official MEGA65 ROM (mega65/official-*.rom)"]
+fn official_rom_goes_64() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "GO64\n", 5);
+    assert!(screen(m).contains("ARE YOU SURE?"), "{}", screen(m));
+    enter(m, "Y\n", 5);
+    assert!(run_until(m, "38911 BASIC BYTES FREE", 300), "{}", screen(m));
+    assert!(run_until(m, "READY.", 50), "{}", screen(m));
+    enter(m, "10 PRINT PEEK(53281)AND15;7*6\nRUN\n", 10);
+    let t = screen(m);
+    assert!(t.lines().any(|l| l.trim_end() == " 6  42"), "{t}");
+}
+
+/// The serial bus from BASIC 65: units 8 and 9 are the internal drives;
+/// `SET DISK 8 TO 10` gives unit 8 to the true 1541, which lists a D64 and loads
+/// its program.
+#[test]
+#[ignore = "needs the official MEGA65 ROM and the 1541 DOS ROM"]
+fn official_rom_loads_from_a_1541() {
+    let mut m = official(&[("drive8", "1541")], None);
+    insert(m.as_mut(), "drive 8", hello_d64());
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "SET DISK 8 TO 10\nSCNCLR\nDIR\n", 0);
+    assert!(run_until(m, "BLOCKS FREE", 500), "{}", screen(m));
+    assert!(screen(m).contains("\"HELLO\""), "{}", screen(m));
+    enter(m, "SCNCLR\nRUN \"HELLO\"\n", 0);
+    assert!(run_until(m, "\nIEC OK", 500), "{}", screen(m));
+}
+
+/// Tool: type `M65_TYPE` (lines split at `|`; `~N` alone waits N frames)
+/// into the official ROM and print the screen after each line.
+#[test]
+#[ignore = "tool; needs the official MEGA65 ROM"]
+fn official_session() {
+    let Ok(script) = std::env::var("M65_TYPE") else {
+        return;
+    };
+    let disk = match std::env::var("M65_D81") {
+        Ok(f) if !f.is_empty() => std::fs::read(f).unwrap(),
+        _ => media::d64::D64::blank_d81(b"MIMIC", *b"65").to_bytes(),
+    };
+    let mut m = official(&[], Some(disk));
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    for (i, line) in script.split('|').enumerate() {
+        if let Some(n) = line.strip_prefix('~') {
+            run(m, n.parse().unwrap());
+        } else {
+            enter(m, &format!("{line}\n"), 30);
+        }
+        let cpu = m.debug_target(DeviceId("cpu")).unwrap();
+        eprintln!("--- {i} {line} (PC ${:04X})", cpu.regs().get("PC").unwrap());
+        if std::env::var_os("M65_REGS").is_some() {
+            for (k, row) in phys(m, 0x0ffd_3000, 0x80).chunks(16).enumerate() {
+                eprintln!("D0{k}0 {row:02x?}");
+            }
+        }
+        let t = screen(m);
+        for l in t.lines().filter(|l| !l.trim().is_empty()) {
+            eprintln!("|{}", l.trim_end());
+        }
+        let tag = std::env::var("M65_TAG").unwrap_or_else(|_| "m65".into());
+        snapshot(m, &format!("{tag}-{i}.png"));
+    }
 }

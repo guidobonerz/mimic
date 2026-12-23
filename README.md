@@ -149,7 +149,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | TI-99/4A | real ROMs (`ti99_boot`, 5 tests); BASIC debugger gate on TI BASIC (`basic_debug`) | title screen, menu, TI BASIC computes; Parsec from its C/G dumps; SAVE/OLD on cassette (WAV) and on disk (TI disk controller); Parsec talks through the Speech Synthesizer | 🟡 | speech excitation by ear against hardware, GROM/VDP access timing, inverted (379) banking |
 | Game Boy (DMG, Pocket) | blargg's `cpu_instrs`, `instr_timing`, `mem_timing`, `halt_bug`, `dmg_sound`, `oam_bug`; dmg-acid2; the mooneye suite (`gameboy_tests`) | 11/11, 8/8, 9/12, 3/8; dmg-acid2 identical to its reference; mooneye 94/94 on both models | 🟡 | the wave RAM while its channel plays; the object table's corruption bug; no Color |
 | BBC Micro B / B+ / B+ 128 / Master 128 | real ROMs (`bbc_boot`, 19 tests); BASIC debugger gate (`basic_debug`) | all four boot to BASIC; mode 7 against its reference picture; SAVE/LOAD on tape (UEF), on DFS discs (8271, 1770) and ADFS; SHIFT+BREAK boots a disc; the Master's clock, shadow RAM and keypad | 🟡 | no commercial discs or tapes tried; Tube, Econet, ADC missing |
-| MEGA65 | Open ROMs 2021-08-24 (`mega65_boot`, 4 tests), own 45GS02 tests, Dormann | start screen against its reference, typing, LIST/RUN, LOAD from a true 1541; Dormann passes on the 45GS02 | 🟡 | the official ROM 920xxx and the hypervisor not tried yet (not in the ROM folder); timing approximate |
+| MEGA65 | Open ROMs 2021-08-24 and the official ROM 920413 (`mega65_boot`, 8 tests), own 45GS02 tests, Dormann | start screen against its reference, typing, LIST/RUN, LOAD from a true 1541; BASIC 65 with D81, graphics and printer, GO64; Dormann passes on the 45GS02 | 🟡 | the hypervisor not tried yet; not compared with real hardware; timing approximate |
 | Colour Genie, CPC Plus, Atari ST, KIM-1 | – | – | ⚪ | planned phases |
 
 ### Drives, devices and frontends
@@ -171,7 +171,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | VIA | VICE `VIC20/via_sr` dumps, `drive/viavarious` | green | 🟢 | – |
 | Joysticks, paddles, mice, keypads, light pens | unit tests at pin level | green | 🟡 | interactive VICE tests checked by hand only |
 | Cartridges (C64 CRT, freezers, VIC-20, Plus/4, C128 function ROM, Atari, Coleco, NES mappers 0–4, SNES with DSP-1–4) | `cartridges` tests, VICE selftests | green | 🟡 | more NES mappers, SNES coprocessors beyond the DSPs |
-| Printers (FX-80, P6+, ImageWriter) | real ROMs on several machines (`printers`, 7 tests, and the Commodore, CPC, Atari, Mac checks) | print | 🟡 | Amiga printer.device, MAX-80/Archimedes/MEGA65 through their systems, TI-99/4A, KC85 |
+| Printers (FX-80, P6+, ImageWriter) | real ROMs on several machines (`printers`, 8 tests, and the Commodore, CPC, Atari, Mac checks) | print | 🟡 | Amiga printer.device, MAX-80/Archimedes through their systems, TI-99/4A, KC85 |
 | Debug server, VICE monitor adapter, preview | `mimic-debug`/`mimic-preview` tests | green | 🟢 | – |
 | Desktop, headless | smoke tests | green | 🟢 | – |
 | Web (WASM) | headless Chrome check | runs | 🟡 | no file host for printers |
@@ -230,7 +230,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | Sinclair QL | `machine-ql` | one model; 128 KB or 640 KB | QDOS JS, JM and Minerva boot to SuperBASIC; 68008 byte bus with screen contention, modes 4 and 8 with flash, the IPC's keyboard as a model of its protocol, clock, two Microdrives (MDV images, read and write), the IPC's sound, joysticks CTL1/CTL2; no serial ports or network yet | 55 % |
 | Texas Instruments TI-99/4A | `machine-ti99` | NTSC, PAL | TI BASIC, cartridges (ROM + GROM, banking), 32 KB expansion, joysticks, cassette (WAV), TI disk controller with DSK1–DSK3, Speech Synthesizer; access timing simplified (chips catch up after each instruction) | 70 % |
 | Acorn BBC Micro | `machine-bbc` | B, B+, B+ 128, Master 128 | MOS 1.20/2.00/3.20 to BASIC; modes 0–7 (SAA5050 teletext), sound, cassette (UEF/WAV), 8271 and 1770 discs (SSD/DSD, ADFS), shadow/private/sideways RAM, the Master's ACCCON paging, CMOS RAM and clock; no Tube, Econet, ADC, speech | 70 % |
-| MEGA65 | `machine-mega65` | MEGA65 (R1–R15 model ID) | direct start of the ROM; 45GS02 at 1/2/3.5/40 MHz, MAP, DMAgic, VIC-IV (VIC-II/III/IV text and bitmap modes, 16-bit and full-colour characters, bitplanes, VIC-II sprites, palettes, hot registers), four SIDs in stereo, CIAs, keyboard with the typing queue, control ports, math unit, hypervisor services, F011 with D81, SD card, serial bus with a 1541; no hypervisor boot, NTSC, VIC-IV sprite extensions, freezer | 55 % |
+| MEGA65 | `machine-mega65` | MEGA65 (R1–R15 model ID) | direct start of the ROM; 45GS02 at 1/2/3.5/40 MHz, MAP, DMAgic, VIC-IV (VIC-II/III/IV text and bitmap modes, 16-bit and full-colour characters, bitplanes, sprites with the VIC-IV sizes and 16 colours, palettes, hot registers), clock, four SIDs in stereo, CIAs, keyboard with the typing queue, control ports, math unit, hypervisor services, F011 with D81, SD card, serial bus with a 1541; no hypervisor boot, NTSC, freezer | 55 % |
 | Apple II / II+ / IIe | `machine-apple2` | II, II+, IIe, enhanced IIe | all four boot with real ROMs; Zork I boots from DSK; a disk built by the tests boots through the Disk II PROMs; cassette save/load through the monitor; colours checked through the composite stage; DOS 3.3/ProDOS disks, Mockingboard software and WOZ copy protections not yet tried | 70 % |
 | Apple Macintosh 128K–SE | `machine-mac` | 128K, 512K, Plus, SE | all four reach the disk icon with real ROMs (startup sound, RTC, memory test); a disk built by the tests boots through the IWM (400K with the 128K's speed control, 800K); SCSI disks, ADB, SCC and keyboard only unit-tested; System 6 not yet tried | 55 % |
 
@@ -267,7 +267,7 @@ Where the project stands against test suites and checks, as of 2026-11-13. 🟢 
 | TMS9918A/TMS9929A VDP | `chips-ti` | ColecoVision, TI-99/4A | 80 % (VRAM access timing, reference pictures open) |
 | SN76489 | `chips-ti` | ColecoVision, TI-99/4A, BBC Micro | 90 % |
 | Video ULA, SAA5050 teletext | `chips-acorn` | BBC Micro | 85 % (SAA5050 checked against its data sheet; ULA timing at character level) |
-| VIC-IV, DMAgic (MEGA65) | `machine-mega65` | MEGA65 | 60 % (position registers in visible-frame coordinates, to be compared with hardware; no NTSC, no VIC-IV sprite extensions, line-precise splits) |
+| VIC-IV, DMAgic (MEGA65) | `machine-mega65` | MEGA65 | 60 % (position registers in visible-frame coordinates, to be compared with hardware; no NTSC, line-precise splits) |
 | Intel 8271 FDC, MC146818 clock | `chips-acorn` | BBC Micro, Master | 75 % (8271 at sector level, non-DMA; no clock alarm interrupt) |
 | TMS9901 systems interface | `chips-ti` | TI-99/4A | 85 % |
 | TMC0430 GROM | `chips-ti` | TI-99/4A | 85 % (no access wait states beyond the multiplexer's) |

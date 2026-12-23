@@ -26,7 +26,8 @@
 //! port A recomputes, as the guide lists: the borders (24 rows: the top
 //! border 8 lines lower, the bottom one 8 higher; 38 columns: the left
 //! border 14 pixels wider, the right one 17), the text position (left
-//! edge plus twice XSCROLL; the top border less 6 plus twice YSCROLL, so
+//! edge plus twice XSCROLL, with H640 2 pixels less, for which the C65
+//! ROMs set XSCROLL 1; the top border less 6 plus twice YSCROLL, so
 //! YSCROLL 3 puts row 0 at the top edge as on the C64), the row step and
 //! characters a row (40, or 80 with H640), the rows (25 or 50 with V400),
 //! the screen pointer (bank + VS × 1 KB), the low 16 bits of the character
@@ -46,7 +47,8 @@
 //! registers.tex`: frame timing, hot registers, the memory pointers;
 //! `appendix-system-palette.tex`: colours 0–15), the register descriptions
 //! of the MEGA65 core (`@IO` lines of `viciv.vhdl`); the C65 system
-//! specification (VIC-III registers).
+//! specification (VIC-III registers); the MEGA65 core's `viciv.vhdl` for the 2 pixels
+//! of H640.
 
 use mimic_core::frame::Rgb8;
 use mimic_core::{StateError, StateReader, StateWriter};
@@ -229,7 +231,7 @@ impl Vic {
         let side = self.reg16(0x5c);
         self.border_left = side + if csel { 0 } else { 14 };
         self.border_right = side + if csel { 0 } else { 17 };
-        self.set16(0x4c, LEFT + 2 * xscl);
+        self.set16(0x4c, LEFT + 2 * xscl - if h640 { 2 } else { 0 });
         self.set16(0x4e, TOP - 6 + 2 * yscl);
         self.regs[0x5b] = u8::from(!v400);
         let width: u16 = if h640 { 80 } else { 40 };

@@ -196,7 +196,7 @@ Limits: only BASIC 1.05 was read (RISC OS 3.00 to 3.11 carry it; with another ve
 - **TI BASIC** is not machine code: a stop point there needs a breakpoint on a GROM address, which `DebugHooks` may not offer yet; at worst line granularity. (Done 2026-11-20: its statement loop is machine code in the console ROM; nothing new was needed.)
 - **Archimedes:** BBC BASIC V is a RISC OS module with its workspace behind a register; the least certain part, hence last in M7. (Done 2026-11-21; it needed a small addition to the contract, see Status.)
 - **Atari BASIC** tokenises at entry and keeps a table of variable names: a decoder of its own.
-- **MEGA65:** waits for the official ROM (see Status, M2). ROM builds move addresses often; only the pattern search carries there.
+- **MEGA65:** the official ROM 920413 is there since 2026-12-12 and runs (Phase 33, M7), so BASIC 65 can be built; not begun. ROM builds move addresses often; only the pattern search carries there.
 - **Watchpoint stop points** fire at the first byte written; a machine that uses one on a two-byte line variable has to watch the byte written last (contract above). Not exercised by the toy machine, which uses an exec stop point.
 - **Sources:** token tables and system variables come from documentation only (Mapping the C64, the Atari BASIC Source Book, the Spectrum ROM disassembly …), never from another emulator's source; each goes into `docs/sources.md` with its milestone.
 - Not in the phase: panels in the desktop and web frontends, loaded BASICs, watchpoints on variables, conditions on BASIC breakpoints, a line trace, entering or changing program lines through the debugger. Machines still to come (Colour Genie, QL, KC85) join `basic-dialects` in their own phases.

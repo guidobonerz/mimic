@@ -8,7 +8,8 @@
 //! `$FF7E000`–`$FF7EFFF` the VIC-IV's character ROM (RAM); `$FF80000`–
 //! `$FF87FFF` colour RAM (32 KB); `$FFD0000`, `$FFD1000`, `$FFD2000`,
 //! `$FFD3000` the I/O area in the C64, C65, Ethernet and MEGA65
-//! personality. Everything else reads 0 (attic RAM comes later).
+//! personality; `$FFD7100`–`$FFD717F` the clock chip and its NVRAM
+//! ([`crate::rtc`]). Everything else reads 0 (attic RAM comes later).
 //!
 //! **CPU addresses MAP leaves alone** (16 bits): the C64 port's LORAM,
 //! HIRAM, CHAREN as on the C64 (BASIC `$2A000` at `$A000`, KERNAL `$2E000`
@@ -31,6 +32,7 @@ use chips_cbm::sid::{Sid, SidModel};
 use mimic_core::audio::Decimator;
 
 use crate::keyboard::{self, Keyboard};
+use crate::rtc;
 use cpu_45gs02::{Speed, ADDR_MASK, UNMAPPED};
 use mimic_core::{StateError, StateReader, StateWriter};
 
@@ -109,6 +111,9 @@ pub struct Board {
     pages: [u32; 16],
     /// A DMA job was started (run by the machine after the instruction).
     pub dma: Option<crate::dma::Trigger>,
+    /// The real-time clock and NVRAM (`$FFD7100`, [`crate::rtc`]); saved by
+    /// the machine.
+    pub rtc: crate::rtc::Rtc,
     /// Hypervisor traps the program asked for (`$D640`–`$D67F` writes).
     pub traps: u32,
     /// A trap was written: its number (0–63) and A (run by the machine
@@ -149,6 +154,7 @@ impl Board {
             model_id: 3,
             pages: [NO_PAGE; 16],
             dma: None,
+            rtc: crate::rtc::Rtc::default(),
             traps: 0,
             trap: None,
         };
@@ -263,6 +269,7 @@ impl Board {
     /// pass a frame. It lives in `devices`, so the savestate keeps it.
     pub fn frame_end(&mut self) {
         self.devices[0x1fa] = self.devices[0x1fa].wrapping_add(1);
+        self.rtc.advance(crate::LINES * crate::LINE_CLOCKS);
     }
 
     /// The MEGA65 devices' registers read (`$D600`–`$D7FF`).
@@ -276,6 +283,12 @@ impl Board {
             0x613 => k.column(k.select),
             0x614 => k.select,
             0x619 => k.first().map_or(0, |t| keyboard::petscii(t.ascii)),
+            // The four pots without the CIA's switch: port 1 X, Y, port 2
+            // X, Y ($FF: open).
+            0x620..=0x623 => {
+                let i = usize::from(reg - 0x620);
+                (self.port_analog[i / 2][i % 2] >> 8) as u8
+            }
             0x629 => self.model_id,
             // The multiplier and divider are never busy here.
             0x70f => self.devices[0x10f] & 0x3f,
@@ -347,6 +360,9 @@ impl Board {
             _ if (SECTOR_BUFFER..SECTOR_BUFFER + 0x1000).contains(&a) => {
                 Target::SectorBuf((a & 0x1ff) as u16)
             }
+            _ if (rtc::BASE..rtc::BASE + rtc::LEN).contains(&a) => {
+                Target::Rtc((a - rtc::BASE) as u8)
+            }
             _ if (IO_BASE..IO_BASE + 0x4000).contains(&a) => {
                 let p = Personality::from_index(((a - IO_BASE) >> 12) as u8)
                     .unwrap_or(Personality::Mega65);
@@ -409,6 +425,7 @@ impl Board {
             Target::Colour(a) => self.colour[a as usize],
             Target::CharRom(a) => self.charrom[a as usize],
             Target::SectorBuf(i) => self.storage.buffer_peek(i),
+            Target::Rtc(i) => self.rtc.peek(i),
             Target::Io(p, reg) => self.io_peek(p, reg),
             Target::None => 0,
         }
@@ -428,6 +445,7 @@ impl Board {
             Target::Colour(a) => self.write_colour(a as usize, v),
             Target::CharRom(a) => self.charrom[a as usize] = v,
             Target::SectorBuf(i) => self.storage.buffer_write(i, v),
+            Target::Rtc(i) => self.rtc.write(i, v),
             Target::Io(p, reg) => self.io_write(p, reg, v),
             Target::None => {}
         }
@@ -662,6 +680,8 @@ enum Target {
     CharRom(u32),
     /// The sector buffer BUFSEL shows.
     SectorBuf(u16),
+    /// The clock chip and its NVRAM.
+    Rtc(u8),
     Io(Personality, u16),
     None,
 }

@@ -997,8 +997,10 @@ memory), `palette`, `charset` (the SAA5050's characters).""")
 h2("MEGA65")
 p("""The MEGA65 starts its ROM directly (no hypervisor yet): the 128 KB
 `mega65.rom` in the `mega65` folder of the ROM folder, the MEGA65 Open ROMs
-or the official 920xxx ROM (so far only the Open ROMs of 2021 are tried;
-their BASIC answers numbers with "?NOT IMPLEMENTED ERROR"). `--disk` takes
+or the official ROM (tried: 920413 with BASIC 65 and `GO64`; the BASIC of
+the Open ROMs of 2021 answers numbers with "?NOT IMPLEMENTED ERROR"). In the
+official ROM drive 8 is the internal one; `SET DISK 8 TO 10` frees 8 for the
+1541. `--disk` takes
 a D64 for drive 8 on the serial bus (a true 1541 with the 1541 DOS ROM in
 `drives`), a D81 for the internal drive, a raw SD card image for the SD
 card.""")
@@ -1007,6 +1009,8 @@ table(["Option", "Values"], [
     ["`port1`, `port2`", "`joystick` (port 2 by default), `paddles`, `mouse1351`, "
      "`amigamouse`, `stmouse`, `cx22`, the keypads, `none`"],
     ["`drive8`", "`1541`, `1571`, `1581` (true drive, needs its DOS ROM), `virtual`, `none`"],
+    ["`rtc`", "the clock's start, such as `2026-12-22T10:20` (default 2000-01-01), or `host`: "
+     "the host's time (needs the network)"],
     ["`roms`", "`stub`: a small test ROM of mimic's own"],
 ], [0.22, 0.78])
 p("""Keys: the arrows are the four cursor keys, Escape = ESC, Tab = TAB,
