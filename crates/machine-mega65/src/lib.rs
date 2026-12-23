@@ -685,8 +685,9 @@ impl Mega65 {
 
 const STATE_TAG: [u8; 4] = *b"M65S";
 /// 2: the clock chip. 3: the running video standard, the VIC-IV's own
-/// coordinates in the position registers. 4: the attic RAM.
-const STATE_VERSION: u16 = 5;
+/// coordinates in the position registers. 4: the attic RAM. 5: audio
+/// DMA and the mixer. 6: CHRXSCL has its value.
+const STATE_VERSION: u16 = 6;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -1270,6 +1271,10 @@ impl Machine for Mega65 {
             return Err(e);
         }
         board.storage.put_media(media);
+        // CHRXSCL did nothing before version 6 and could be 0.
+        if version < 6 && board.vic.regs[0x5a] == 0 {
+            board.vic.regs[0x5a] = 120;
+        }
         if version < 3 {
             board.vic.from_visible_frame();
         }

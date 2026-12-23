@@ -944,6 +944,263 @@ fn sixteen_bit_full_colour_characters_and_gotox() {
     assert_eq!((l[40], l[72]), (rom_colour(6), rom_colour(3)));
 }
 
+/// Chars of 16 bits, 40 columns: the cells (screen word, colour bytes) at the
+/// start of row 0, then a GOTOX to 320 and an empty cell.
+fn rrb(m: &mut Mega65, cells: &[(u16, u8, u8)]) {
+    let b = &mut m.board;
+    b.vic.regs[0x54] |= 0x05;
+    b.vic.regs[0x58] = 80;
+    let mut all = cells.to_vec();
+    all.extend([(320, 0x10, 0), (0x20, 0, 0)]);
+    b.chip[0x0400..0x0c00].fill(0);
+    for (i, (s, c0, c1)) in all.into_iter().enumerate() {
+        b.chip[0x0400 + 2 * i..0x0402 + 2 * i].copy_from_slice(&s.to_le_bytes());
+        b.colour[2 * i..2 * i + 2].copy_from_slice(&[c0, c1]);
+    }
+}
+
+#[test]
+fn gotox_layers_transparency_and_priority() {
+    let mut m = video();
+    // Character $100: colour 3 in the even pixels, $101 all 5.
+    for i in 0..64 {
+        m.board.chip[0x4000 + i] = if i % 2 == 0 { 3 } else { 0 };
+        m.board.chip[0x4040 + i] = 5;
+    }
+    let c = rom_colour;
+    let px = |m: &Mega65, y, x: usize| render_line(m, y)[40 + 2 * x];
+    rrb(&mut m, &[(0x101, 0, 0), (0, 0x90, 0), (0x100, 0, 0)]);
+    assert_eq!(
+        [0, 1, 2].map(|x| px(&m, 88, x)),
+        [3, 5, 3].map(c),
+        "seen through"
+    );
+    rrb(&mut m, &[(0x101, 0, 0), (0, 0x10, 0), (0x100, 0, 0)]);
+    assert_eq!([0, 1].map(|x| px(&m, 88, x)), [3, 6].map(c), "covered");
+    // To the left of the edge: 1020 is -4.
+    rrb(&mut m, &[(1020, 0x10, 0), (0x101, 0, 0)]);
+    assert_eq!([0, 3, 4].map(|x| px(&m, 88, x)), [5, 5, 6].map(c));
+    m.board.vic.regs[0x7c] |= 8;
+    assert_eq!(px(&m, 88, 0), c(6), "NORRBWRAP");
+    m.board.vic.regs[0x7c] = 0;
+    // Trimmed by 5; the display ends with the pixel painted last.
+    rrb(
+        &mut m,
+        &[
+            (0xa101, 0, 0),
+            (0x101, 0, 0),
+            (8, 0x10, 0),
+            (0xe101, 0, 0),
+            (0xffff, 0, 0),
+        ],
+    );
+    assert_eq!([2, 3, 8, 9].map(|x| px(&m, 88, x)), [5, 5, 5, 6].map(c));
+    // $FFFF ended row 0 after 5 cells: row 1 starts behind it.
+    m.board.chip[0x040a..0x040c].copy_from_slice(&[1, 1]);
+    m.board.colour[10] = 0;
+    assert_eq!(px(&m, 104, 0), c(5));
+
+    // A sprite behind the foreground: hidden by transparent pixels too, until
+    // a GOTOX (without the foreground flag); characters as background.
+    let sprite = [(0x00, 24), (0x01, 50), (0x27, 2), (0x1b, 1), (0x15, 1)];
+    for (r, v) in sprite {
+        m.board.vic.regs[r] = v;
+    }
+    let show = |m: &mut Mega65, cells: &[(u16, u8, u8)]| {
+        rrb(m, cells);
+        m.board.chip[0x07f8] = 0x30;
+        m.board.chip[0x0c00] = 0xff;
+        [0, 1].map(|x| px(m, 88, x))
+    };
+    assert_eq!(show(&mut m, &[(0x100, 0, 0)]), [3, 6].map(c));
+    assert_eq!(show(&mut m, &[(0, 0x10, 0), (0x100, 0, 0)]), [3, 2].map(c));
+    assert_eq!(show(&mut m, &[(0, 0x14, 0), (0x100, 0, 0)]), [3, 6].map(c));
+    assert_eq!(show(&mut m, &[(0, 0x50, 0), (0x100, 0, 0)]), [2, 2].map(c));
+}
+
+#[test]
+fn gotox_row_offset_mask_and_palette() {
+    let mut m = video();
+    // Two characters below each other: row n has colour n.
+    for i in 0..128 {
+        m.board.chip[0x4000 + i] = (i / 8) as u8;
+    }
+    m.board.chip[0x4000..0x4008].fill(9);
+    let c = rom_colour;
+    let rows = |m: &Mega65| [0u16, 1, 7].map(|r| render_line(m, 88 + 2 * r)[40]);
+    rrb(&mut m, &[(3 << 13, 0x10, 0), (0x100, 0, 0)]);
+    assert_eq!(rows(&m), [3, 4, 10].map(c));
+    rrb(&mut m, &[(1 << 13 | 0x1000, 0x10, 0), (0x101, 0, 0)]);
+    assert_eq!(rows(&m), [7, 8, 14].map(c), "upwards");
+    rrb(&mut m, &[(0, 0x18, 0x82), (0x100, 0, 0)]);
+    assert_eq!(rows(&m), [6, 1, 7].map(c), "rows 1 and 7 only");
+    // Bold and reverse select the other palette for what follows.
+    m.board.vic.palette[1][0][0x40] = 0x0a;
+    m.board.vic.regs[0x70] = 1;
+    m.board.chip[0x4000] = 0x40;
+    rrb(&mut m, &[(0, 0x10, 0x60), (0x100, 0, 0)]);
+    assert_eq!(render_line(&m, 88)[40].r, 0xa0);
+    rrb(&mut m, &[(0, 0x10, 0), (0x100, 0, 0)]);
+    assert_eq!(render_line(&m, 88)[40].r, 0);
+}
+
+#[test]
+fn attributes_blink_and_the_colours_of_16_bit_characters() {
+    let mut m = video();
+    let c = rom_colour;
+    m.board.vic.regs[0x31] |= 0x20;
+    m.board.chip[0x0400] = 1; // pixel 0 set, 1 clear
+    let two = |m: &Mega65, blink| {
+        let mut out = vec![Rgb8::default(); vic::WIDTH];
+        render::line(&m.board, 104, blink, &mut out);
+        [out[40], out[42]]
+    };
+    m.board.colour[0] = 0x11;
+    assert_eq!(
+        (two(&m, true), two(&m, false)),
+        ([1, 6].map(c), [6, 6].map(c))
+    );
+    // With reverse only that blinks.
+    m.board.colour[0] = 0x31;
+    assert_eq!(
+        (two(&m, true), two(&m, false)),
+        ([6, 1].map(c), [1, 6].map(c))
+    );
+    // 16 bits: the attributes are in the second colour byte; without them
+    // it is 4 bits of colour, 8 in multicolour mode with FCOLMCM.
+    rrb(&mut m, &[(1, 0, 0x21)]);
+    assert_eq!(two(&m, true), [6, 1].map(c));
+    m.board.vic.regs[0x31] &= !0x20;
+    assert_eq!(two(&m, true), [1, 6].map(c));
+    m.board.vic.palette[0][0][0x21] = 0x0b;
+    m.board.vic.regs[0x16] |= 0x10;
+    assert_eq!(two(&m, true), [1, 6].map(c));
+    m.board.vic.regs[0x63] |= 0x40;
+    assert_eq!(two(&m, true)[0].r, 0xb0);
+}
+
+/// Plain text has a short way of its own; CHARY16 (without an effect on
+/// characters from RAM) takes the long one.
+#[test]
+fn plain_text_is_drawn_the_same_both_ways() {
+    let mut m = video();
+    let b = &mut m.board;
+    for i in 0..0x800u32 {
+        let v = i.wrapping_mul(0x9e37_79b1) >> 13;
+        b.chip[0x0400 + i as usize] = v as u8;
+        b.chip[0x3000 + i as usize] = (v >> 3) as u8;
+        b.colour[i as usize] = (v >> 5) as u8;
+    }
+    for i in 0..256 {
+        b.vic.palette[1][0][i] = 255 - i as u8;
+    }
+    for d031 in [0x40, 0x60, 0xe0, 0xe8] {
+        m.board.write(cpu(0xd031), d031);
+        m.board.vic.regs[0x69] = 0x30;
+        m.board.vic.regs[0x70] = 1;
+        m.board.vic.regs[0x53] = (d031 & 8) << 1; // BOLDISALT
+        for blink in [false, true] {
+            for y in 100..200 {
+                let mut out = [(); 2].map(|_| vec![Rgb8::default(); vic::WIDTH]);
+                for (out, way) in out.iter_mut().zip([0, 0x10]) {
+                    m.board.vic.regs[0x7a] = way;
+                    render::line(&m.board, y, blink, out);
+                }
+                assert!(out[0] == out[1], "$D031 {d031:02x}, line {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn text_scales_in_both_directions() {
+    let mut m = video();
+    let c = rom_colour;
+    let b = &mut m.board;
+    b.charrom[8..16].copy_from_slice(&[0x80, 0x40, 0x80, 0x40, 0x80, 0x40, 0x80, 0xc0]);
+    b.chip[0x0400] = 1;
+    b.colour[0] = 1;
+    // CHRXSCL 60: twice as wide; 240: half.
+    b.vic.regs[0x5a] = 60;
+    let l = render_line(&m, 88);
+    assert_eq!([l[40], l[43], l[44]], [1, 1, 6].map(c));
+    m.board.vic.regs[0x5a] = 240;
+    let l = render_line(&m, 90);
+    assert_eq!([l[40], l[41], l[42]], [6, 1, 6].map(c));
+    m.board.vic.regs[0x5a] = 120;
+    // Lines of each pixel row by CHRYSCL, with 200 and 400 lines.
+    let mut rows = |v400: bool, yscl: u8, dbl: bool| {
+        m.board.vic.regs[0x31] = if v400 { 0x48 } else { 0x40 };
+        m.board.vic.regs[0x5b] = yscl;
+        m.board.vic.regs[0x51] = if dbl { 0xc0 } else { 0x80 };
+        let row = |y| {
+            let l = render_line(&m, y);
+            (l[40] == c(1), l[42] == c(1))
+        };
+        let mut runs = vec![0; 1];
+        for y in 88..88 + 64 {
+            if y > 88 && row(y) != row(y - 1) {
+                runs.push(0);
+            }
+            *runs.last_mut().unwrap() += 1;
+        }
+        runs[..7].to_vec()
+    };
+    assert_eq!(rows(false, 1, false), [2; 7]);
+    assert_eq!(rows(true, 0, false), [1; 7]);
+    assert_eq!(rows(true, 1, false), [2; 7]);
+    assert_eq!(rows(false, 3, false), [4; 7]);
+    assert_eq!(rows(true, 2, false)[..4], [3, 3, 2, 3]);
+    // DBLRR: the buffer lasts two lines.
+    assert_eq!(rows(false, 0, true), [2; 7]);
+}
+
+#[test]
+fn alpha_blends_with_the_background() {
+    let mut m = video();
+    let c = rom_colour;
+    m.board.chip[0x4000..0x4004].copy_from_slice(&[0x80, 0x00, 0xff, 0x40]);
+    m.board.chip[0x4040] = 0x91; // nybbles 1 ($1F) and 9 ($9F)
+    rrb(&mut m, &[(0x100, 0x20, 1), (0x101, 0x28, 1)]);
+    let mix = |a: u32| {
+        let f = |x: u8, y: u8| ((u32::from(x) * a + u32::from(y) * (256 - a)) >> 8) as u8;
+        let (t, u) = (c(1), c(6));
+        Rgb8 {
+            r: f(t.r, u.r),
+            g: f(t.g, u.g),
+            b: f(t.b, u.b),
+        }
+    };
+    let at = |m: &Mega65| {
+        let l = render_line(m, 88);
+        [0, 1, 2, 3, 8, 9].map(|x| l[40 + 2 * x])
+    };
+    // Without ALPHEN the colour of all that is not 0.
+    assert_eq!(at(&m), [1, 6, 1, 1, 1, 1].map(c));
+    m.board.vic.regs[0x54] |= 0x80;
+    assert_eq!(
+        at(&m),
+        [mix(0x80), c(6), mix(0xff), mix(0x40), mix(0x1f), mix(0x9f)]
+    );
+    // A sprite with SPRENALPHA by SPRALPHAVAL, over the text too.
+    m.board.chip[0x07f8] = 0x30;
+    m.board.chip[0x0c00] = 0xff;
+    let regs = [
+        (0x00, 24),
+        (0x01, 50),
+        (0x27, 1),
+        (0x15, 1),
+        (0x74, 1),
+        (0x75, 0x60),
+    ];
+    for (r, v) in regs {
+        m.board.vic.regs[r] = v;
+    }
+    assert_eq!(at(&m)[..3], [mix(0x60); 3]);
+    m.board.vic.regs[0x74] = 0;
+    assert_eq!(at(&m)[..2], [mix(0x80), mix(0xff)], "the text's value");
+}
+
 #[test]
 fn sprites_position_expand_priority_and_collide() {
     let mut m = video();

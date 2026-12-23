@@ -572,6 +572,52 @@ fn official_rom_bitplanes_through_the_address_translator() {
     assert!(screen(m).contains("255  0  1  0"), "{}", screen(m));
 }
 
+/// Layers by GOTOX and alpha blending set up from BASIC 65 (40 columns):
+/// a full-colour character over text, seen through, and a blended one.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_shows_layers_and_blends() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    for line in [
+        // Character $1000 at $40000: columns 0 (yellow, 7) and 4 (half).
+        "10 GRAPHIC CLR:S=$50000:FOR I=0 TO 63:POKE $40000+I,0:NEXT",
+        "20 FOR I=0 TO 7:POKE $40000+I*8,7:POKE $40004+I*8,128:NEXT",
+        "30 FOR I=0 TO 1999:POKE S+I,0:POKE $FF82000+I,0:NEXT",
+        // Cells: a full one, GOTOX 0 (transparent), the character, the same
+        // blended, GOTOX 320, a space.
+        "50 FOR I=0 TO 11:READ A,B:POKE S+I,A:POKE $FF82000+I,B:NEXT",
+        "60 DATA 160,0,0,1,0,144,0,0,0,0,16,0,0,32,16,1,64,16,1,0,32,0,0,1",
+        "70 BORDER 0:BACKGROUND 0",
+        // $D031 first: a hot register, it sets the pointers (and the text to
+        // X 42: the ROM leaves XSCROLL at 1 for its 80 columns).
+        "80 POKE $D031,PEEK($D031) AND 127:WPOKE $D060,0:POKE $D062,5",
+        "90 WPOKE $D064,$2000:WPOKE $D058,80:POKE $D054,$C5",
+        "95 GOTO 95",
+    ] {
+        enter(m, &format!("{line}\n"), 5);
+    }
+    enter(m, "RUN\n", 600);
+    snapshot(m, "mega65-layers.png");
+    let fb = m.framebuffer();
+    let mimic_core::frame::PixelData::Rgb(px) = fb.pixels else {
+        panic!("an RGB picture");
+    };
+    let at = |i: usize| {
+        let p = px[90 * fb.width as usize + 42 + 2 * i];
+        (p.r, p.g, p.b)
+    };
+    let (white, black) = (at(1), (0, 0, 0));
+    assert_eq!(white, (239, 239, 239), "{}", screen(m));
+    // White is 240 in the ROM's palette, opaque is 255/256.
+    // The layer's yellow pixel; white by 7/256 and by half; nothing.
+    assert_eq!([at(8), at(12), at(9)], [(6, 6, 6), (120, 120, 120), black]);
+    let yellow = at(0);
+    assert!(yellow.0 > 200 && yellow.2 < 100, "{yellow:?}");
+}
+
 /// Audio DMA from BASIC 65: a looping square wave of 32 bytes at frequency
 /// 13255 (40.5 MHz * 13255 / 2^24 / 32 = 1000 Hz) on the left.
 #[test]

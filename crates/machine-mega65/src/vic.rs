@@ -217,6 +217,9 @@ impl Vic {
         regs[0x11] = 0x1b;
         regs[0x16] = 0xc8;
         regs[0x18] = 0x15;
+        // CHRXSCL: one pixel a pixel; NORRDEL.
+        regs[0x5a] = 120;
+        regs[0x51] = 0x80;
         // Side border width; HOTREG on.
         regs[0x5c] = LEFT as u8;
         regs[0x5d] = 0x80;
@@ -487,7 +490,6 @@ impl Vic {
     /// The 256 colours of palette `bank` as shown now.
     pub fn colours(&self, bank: usize) -> [Rgb8; 256] {
         let rom = self.regs[0x30] & 0x04 == 0;
-        let p = &self.palette[bank & 3];
         std::array::from_fn(|i| {
             if rom && i < 16 {
                 let [r, g, b] = ROM_PALETTE[i];
@@ -497,13 +499,19 @@ impl Vic {
                     b: b * 17,
                 };
             }
-            let swap = |v: u8| v.rotate_left(4);
-            Rgb8 {
-                r: swap(p[0][i]),
-                g: swap(p[1][i]),
-                b: swap(p[2][i]),
-            }
+            self.palette_ram(bank, i as u8)
         })
+    }
+
+    /// Colour `i` of the palette RAM's bank `bank`.
+    pub fn palette_ram(&self, bank: usize, i: u8) -> Rgb8 {
+        let [r, g, b] = [0, 1, 2].map(|c| self.palette[bank & 3][c][usize::from(i)]);
+        // The nybbles are stored swapped.
+        Rgb8 {
+            r: r.rotate_left(4),
+            g: g.rotate_left(4),
+            b: b.rotate_left(4),
+        }
     }
 
     pub fn save(&self, w: &mut StateWriter) {
