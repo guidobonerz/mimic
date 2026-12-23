@@ -9,7 +9,8 @@
 //! `$FF87FFF` colour RAM (32 KB); `$FFD0000`, `$FFD1000`, `$FFD2000`,
 //! `$FFD3000` the I/O area in the C64, C65, Ethernet and MEGA65
 //! personality; `$FFD7100`–`$FFD717F` the clock chip and its NVRAM
-//! ([`crate::rtc`]). Everything else reads 0 (attic RAM comes later).
+//! ([`crate::rtc`]); `$8000000`–`$87FFFFF` the attic RAM
+//! ([`crate::attic`]). Everything else reads 0.
 //!
 //! **CPU addresses MAP leaves alone** (16 bits): the C64 port's LORAM,
 //! HIRAM, CHAREN as on the C64 (BASIC `$2A000` at `$A000`, KERNAL `$2E000`
@@ -31,6 +32,7 @@ use chips_cbm::cia::{Cia, CiaModel};
 use chips_cbm::sid::{Sid, SidModel};
 use mimic_core::audio::Decimator;
 
+use crate::attic::{self, Attic};
 use crate::keyboard::{self, Keyboard};
 use crate::rtc;
 use cpu_45gs02::{Speed, ADDR_MASK, UNMAPPED};
@@ -112,6 +114,14 @@ pub struct Board {
     /// The real-time clock and NVRAM (`$FFD7100`, [`crate::rtc`]); saved by
     /// the machine.
     pub rtc: crate::rtc::Rtc,
+    /// 8 MB on the slow bus; saved by the machine.
+    pub attic: Attic,
+    /// Master clocks the accesses since the last CPU cycle wait for slow
+    /// memory (taken by the machine).
+    pub waits: u32,
+    /// `dma`, `trap` or `waits` may hold something for the machine: the one
+    /// check it makes after a CPU cycle.
+    pub pending: bool,
     /// Hypervisor traps the program asked for (`$D640`–`$D67F` writes).
     pub traps: u32,
     /// A trap was written: its number (0–63) and A (run by the machine
@@ -154,6 +164,9 @@ impl Board {
             pages: [NO_PAGE; 16],
             dma: None,
             rtc: crate::rtc::Rtc::default(),
+            attic: Attic::default(),
+            waits: 0,
+            pending: false,
             traps: 0,
             trap: None,
         };
@@ -376,6 +389,9 @@ impl Board {
                     .unwrap_or(Personality::Mega65);
                 Target::Io(p, (a & 0x0fff) as u16)
             }
+            _ if (attic::BASE..attic::BASE + attic::SIZE).contains(&a) => {
+                Target::Attic(a - attic::BASE)
+            }
             _ => Target::None,
         }
     }
@@ -395,6 +411,12 @@ impl Board {
         }
         match self.decode(addr) {
             Target::Io(p, reg) => self.io_read(p, reg),
+            Target::Attic(a) => {
+                let (v, wait) = self.attic.read(a, self.devices[0x1fe] & 1 != 0);
+                self.waits += wait;
+                self.pending = true;
+                v
+            }
             t => self.peek_target(t),
         }
     }
@@ -434,6 +456,7 @@ impl Board {
             Target::CharRom(a) => self.charrom[a as usize],
             Target::SectorBuf(i) => self.storage.buffer_peek(i),
             Target::Rtc(i) => self.rtc.peek(i),
+            Target::Attic(a) => self.attic.peek(a),
             Target::Io(p, reg) => self.io_peek(p, reg),
             Target::None => 0,
         }
@@ -454,6 +477,11 @@ impl Board {
             Target::CharRom(a) => self.charrom[a as usize] = v,
             Target::SectorBuf(i) => self.storage.buffer_write(i, v),
             Target::Rtc(i) => self.rtc.write(i, v),
+            Target::Attic(a) => {
+                self.attic.write(a, v);
+                self.waits += attic::WRITE_WAIT;
+                self.pending = true;
+            }
             Target::Io(p, reg) => self.io_write(p, reg, v),
             Target::None => {}
         }
@@ -552,6 +580,7 @@ impl Board {
             0x640..=0x67f if matches!(p, Personality::Mega65 | Personality::Ethernet) => {
                 self.traps += 1;
                 self.trap = Some(((reg - 0x640) as u8, v));
+                self.pending = true;
             }
             0x770..=0x777 if p != Personality::C64 => {
                 self.devices[usize::from(reg - 0x600)] = v;
@@ -572,6 +601,7 @@ impl Board {
                     0x7 => Some(Trigger::Inline),
                     _ => self.dma,
                 };
+                self.pending = true;
                 if matches!(r, 0x5 | 0x6 | 0xe) {
                     // The LSB lives at $D700.
                     self.devices[0x100] = v;
@@ -673,6 +703,7 @@ impl Board {
         let pending = r.bool()?;
         let (t, a) = (r.u8()? & 0x3f, r.u8()?);
         self.trap = pending.then_some((t, a));
+        self.pending = true;
         self.remap();
         Ok(())
     }
@@ -692,4 +723,6 @@ enum Target {
     Rtc(u8),
     Io(Personality, u16),
     None,
+    /// Attic RAM, by its offset.
+    Attic(u32),
 }

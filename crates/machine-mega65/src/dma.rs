@@ -27,7 +27,8 @@
 //! chain and are reset after its last job.
 //!
 //! **Time.** The CPU waits until the job is done: a master clock a byte to
-//! fill, two to copy (the guide's 40.5 MB/s fill, 20.25 MB/s copy).
+//! fill, two to copy (the guide's 40.5 MB/s fill, 20.25 MB/s copy), plus the
+//! waits for attic RAM ([`crate::attic`]).
 //!
 //! Not yet: mix (minterms; done as copy, as the MEGA65 does), modulo and XY
 //! addressing, line drawing and texture options, audio DMA.

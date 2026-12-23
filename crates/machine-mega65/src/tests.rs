@@ -174,6 +174,107 @@ fn old_states_positions_move_to_the_vics_coordinates() {
 }
 
 #[test]
+fn attic_ram_is_reached_flat_by_map_and_by_dma() {
+    let mut m = stub();
+    let b = &mut m.board;
+    b.write(0x0800_0000, 0x11);
+    b.write(0x087f_ffff, 0x22);
+    b.write(0x0880_0000, 0x33); // no cellar RAM
+    assert_eq!(
+        [0x0800_0000, 0x087f_ffff, 0x0880_0000, 0x0800_1000].map(|a| b.peek(a)),
+        [0x11, 0x22, 0, 0]
+    );
+    // MAP: $2000 to $8002000.
+    b.write(0x0800_2000, 0x44);
+    let mut map = m.cpu.map;
+    map.set(0x80, 0x0f, 0, 0);
+    map.set(0x00, 0x20, 0, 0);
+    assert_eq!(m.board.peek(map.translate(0x2000)), 0x44);
+    // Enhanced DMA: 4 bytes from $4_0000 to $8123456 and back to $5_0000.
+    let b = &mut m.board;
+    b.chip[0x4_0000..0x4_0004].copy_from_slice(&[1, 2, 3, 4]);
+    let lists: [&[u8]; 2] = [
+        &[
+            0x0b, 0x81, 0x81, 0, 0, 4, 0, 0, 0, 4, 0x56, 0x34, 2, 0, 0, 0,
+        ],
+        &[
+            0x0b, 0x80, 0x81, 0, 0, 4, 0, 0x56, 0x34, 2, 0, 0, 5, 0, 0, 0,
+        ],
+    ];
+    for list in lists {
+        b.chip[0x3000..0x3000 + list.len()].copy_from_slice(list);
+        b.devices[0x100..0x105].copy_from_slice(&[0, 0x30, 0, 1, 0]);
+        let (map, mut pc) = (m.cpu.map, 0);
+        dma::run(b, dma::Trigger::Enhanced, &map, &mut pc);
+    }
+    assert_eq!(b.peek(0x0812_3457), 2);
+    assert_eq!(b.chip[0x5_0000..0x5_0004], [1, 2, 3, 4]);
+}
+
+#[test]
+fn attic_ram_makes_the_cpu_wait() {
+    // 100 times LDA [$10],Z (flat) from chip and from attic RAM.
+    let clocks = |addr: u32, prefetch: u8| {
+        let mut m = stub();
+        frames(&mut m, 1);
+        let b = &mut m.board;
+        b.devices[0x1fe] = prefetch;
+        b.chip[0x10..0x14].copy_from_slice(&addr.to_le_bytes());
+        for i in 0..100 {
+            // NOP-prefixed LDA (zp),Z, then INZ.
+            b.chip[0x2000 + 4 * i..0x2004 + 4 * i].copy_from_slice(&[0xea, 0xb2, 0x10, 0x1b]);
+        }
+        let end = 0x2000 + 400;
+        m.cpu.pc = 0x2000;
+        m.cpu.z = 0;
+        let start = m.now().0;
+        while m.cpu.pc != end {
+            m.step_cycle();
+        }
+        // The last access's wait.
+        while m.stall > 0 {
+            m.step_cycle();
+        }
+        m.now().0 - start
+    };
+    let chip = clocks(0x4_0000, 0);
+    // 13 lines of 8 bytes, 87 reads within one.
+    let close = |a: u64, b: u32| a.abs_diff(chip + u64::from(b)) <= 1;
+    assert!(close(clocks(0x0800_0000, 0), 13 * 20 + 87 * 4));
+    assert!(close(clocks(0x0800_0000, 1), 13 * 20));
+}
+
+#[test]
+fn attic_ram_is_saved_by_used_pages() {
+    let mut m = stub();
+    frames(&mut m, 1);
+    let empty = m.save_state();
+    m.board.write(0x0812_3456, 0x77);
+    m.board.waits = 0;
+    let state = m.save_state();
+    assert_eq!(state.len(), empty.len() + 2 + 0x1000);
+    let mut n = stub();
+    n.board.write(0x0800_0000, 1);
+    n.board.waits = 0;
+    n.load_state(&state).unwrap();
+    assert_eq!(
+        (n.board.peek(0x0812_3456), n.board.peek(0x0800_0000)),
+        (0x77, 0)
+    );
+    assert_eq!(n.save_state(), state);
+    // Zeroed again it saves as never used; the debugger's poke is free.
+    n.poke(PHYS_SPACE, 0x0812_3456, Size::Byte, 0);
+    assert_eq!(n.board.waits, 0);
+    assert_eq!(n.save_state(), empty);
+    // The reset button keeps it, power on clears it.
+    n.board.write(0x0800_0000, 9);
+    n.reset(ResetKind::Soft);
+    assert_eq!(n.board.peek(0x0800_0000), 9);
+    n.reset(ResetKind::Hard);
+    assert_eq!(n.board.peek(0x0800_0000), 0);
+}
+
+#[test]
 fn c64_banking_follows_the_port() {
     let mut m = stub();
     let b = &mut m.board;

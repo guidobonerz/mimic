@@ -489,6 +489,31 @@ fn official_rom_loads_from_a_1541() {
     assert!(run_until(m, "\nIEC OK", 500), "{}", screen(m));
 }
 
+/// BASIC 65 and the 8 MB attic RAM: POKE and PEEK, a DMA copy of the screen
+/// there and back, a file loaded to and saved from it.
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_uses_the_attic_ram() {
+    let disk = media::d64::D64::blank_d81(b"MIMIC", *b"65").to_bytes();
+    let mut m = official(&[], Some(disk));
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "POKE $8000000,65:POKE $87FFFFF,66\n", 5);
+    enter(m, "PRINT PEEK($8000000);PEEK($87FFFFF)\n", 5);
+    assert!(screen(m).contains(" 65  66"), "{}", screen(m));
+    enter(m, "SCNCLR:PRINT \"ATTIC\":EDMA 0,4000,$0800,$8100000\n", 5);
+    enter(m, "SCNCLR\n", 5);
+    assert!(!screen(m).contains("ATTIC"));
+    enter(m, "EDMA 0,160,$8100000,$0800\n", 5);
+    assert!(screen(m).contains("ATTIC"), "{}", screen(m));
+    assert_eq!(phys(m, 0x0810_0000, 2), phys(m, 0x0800, 2));
+    enter(m, "SCNCLR:BSAVE \"A\",P($8100000) TO P($8100100)\n", 60);
+    enter(m, "BLOAD \"A\",P($8200000)\n", 60);
+    let t = screen(m);
+    assert_eq!(phys(m, 0x0820_0000, 256), phys(m, 0x0810_0000, 256), "{t}");
+}
+
 /// BASIC 65 in NTSC: 480 lines a frame, the text at the top of the display
 /// area, a sprite at the C64's position; C64 mode; and the switch to PAL and
 /// back that the user guide's example makes with `$D06F`.

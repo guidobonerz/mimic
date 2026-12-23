@@ -1,7 +1,7 @@
 //! MEGA65.
 //!
-//! The 45GS02 (`cpu-45gs02`) at 1, 2, 3.5 or 40.5 MHz, 384 KB chip RAM
-//! holding the 128 KB ROM at `$20000`–`$3FFFF`, 32 KB colour RAM, the
+//! The 45GS02 (`cpu-45gs02`) at 1, 2, 3.5 or 40.5 MHz, 8 MB attic RAM
+//! ([`attic`]), 384 KB chip RAM holding the 128 KB ROM at `$20000`–`$3FFFF`, 32 KB colour RAM, the
 //! VIC-IV with its C64, C65 and MEGA65 I/O personalities, two CIAs
 //! (`chips-cbm`), four SIDs ([`board`]).
 //!
@@ -37,6 +37,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attic;
 pub mod board;
 pub mod dma;
 mod gfx;
@@ -525,6 +526,23 @@ impl Mega65 {
         self.phase_c65 = (self.phase_c65 + used * t.c65) % t.line_clocks;
     }
 
+    /// What the CPU's access started or waits for.
+    #[cold]
+    fn after_access(&mut self) {
+        self.board.pending = false;
+        if let Some(trigger) = self.board.dma.take() {
+            // The CPU has made its accesses; the job runs before it goes on.
+            let map = self.cpu.map;
+            self.stall += dma::run(&mut self.board, trigger, &map, &mut self.cpu.pc);
+        }
+        if let Some((trap, _)) = self.board.trap.take() {
+            // The service is chosen by A, whichever register was written.
+            self.hypervisor(trap, self.cpu.a);
+            self.stall += hyper::TRAP_CLOCKS;
+        }
+        self.stall += std::mem::take(&mut self.board.waits);
+    }
+
     /// One CPU cycle, with the DMA job it may start and a change of speed.
     #[inline]
     fn cpu_cycle(&mut self, dbg: Option<&mut DebugHooks>) -> CycleResult {
@@ -555,15 +573,8 @@ impl Mega65 {
             };
             self.cpu.tick(&mut bus)
         };
-        if let Some(trigger) = self.board.dma.take() {
-            // The CPU has made its accesses; the job runs before it goes on.
-            let map = self.cpu.map;
-            self.stall += dma::run(&mut self.board, trigger, &map, &mut self.cpu.pc);
-        }
-        if let Some((trap, _)) = self.board.trap.take() {
-            // The service is chosen by A, whichever register was written.
-            self.hypervisor(trap, self.cpu.a);
-            self.stall += hyper::TRAP_CLOCKS;
+        if self.board.pending {
+            self.after_access();
         }
         if self.cpu.at_boundary() {
             let speed = self.board.speed();
@@ -672,8 +683,8 @@ impl Mega65 {
 
 const STATE_TAG: [u8; 4] = *b"M65S";
 /// 2: the clock chip. 3: the running video standard, the VIC-IV's own
-/// coordinates in the position registers.
-const STATE_VERSION: u16 = 3;
+/// coordinates in the position registers. 4: the attic RAM.
+const STATE_VERSION: u16 = 4;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -1161,6 +1172,7 @@ impl Machine for Mega65 {
             self.board.save(w);
             self.input.save(w);
             self.board.rtc.save(w);
+            self.board.attic.save(w);
         });
         self.cpu.save(&mut w);
         if let Some(d) = &self.drive {
@@ -1210,6 +1222,10 @@ impl Machine for Mega65 {
         input.load(&mut c)?;
         if version >= 2 {
             board.rtc.load(&mut c)?;
+        }
+        board.attic = attic::Attic::default();
+        if version >= 4 {
+            board.attic.load(&mut c)?;
         }
         let mut cpu = Cpu45gs02::new();
         cpu.load(&mut r)?;
@@ -1294,7 +1310,10 @@ impl DebugTarget for Mega65 {
                 PHYS_SPACE => a & ADDR_MASK,
                 _ => return false,
             };
+            // The debugger's access takes no time.
+            let waits = self.board.waits;
             self.board.write(bus, byte);
+            self.board.waits = waits;
         }
         true
     }
