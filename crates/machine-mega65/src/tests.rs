@@ -476,7 +476,7 @@ fn the_debugger_sees_the_cpu_view_and_the_physical_space() {
 }
 
 /// Put `list` at `$0700` and start it with `trigger_reg` ($D700 or $D705).
-fn dma_job(m: &mut Mega65, list: &[u8], trigger_reg: u16) {
+fn dma_job(m: &mut Mega65, list: &[u8], trigger_reg: u16) -> u32 {
     m.board.chip[0x700..0x700 + list.len()].copy_from_slice(list);
     let b = &mut m.board;
     b.write(cpu(0xd02f), 0x47);
@@ -489,7 +489,7 @@ fn dma_job(m: &mut Mega65, list: &[u8], trigger_reg: u16) {
     let t = b.dma.take().unwrap();
     let map = m.cpu.map;
     let mut pc = m.cpu.pc;
-    dma::run(&mut m.board, t, &map, &mut pc);
+    dma::run(&mut m.board, t, &map, &mut pc)
 }
 
 #[test]
@@ -551,11 +551,13 @@ fn f018b_lists_take_their_directions_from_the_command() {
         0xd705,
     );
     assert_eq!(m.board.chip[0xa00..0xa04], [4, 3, 2, 1]);
-    // Command $10: the source counts down. Bank bit 6 means nothing here.
+    // Command $10: the source counts down. Bank bit 6 is no direction here
+    // but 4 megabytes: $FC and 4 make megabyte 0.
     dma_job(
         &mut m,
         &[
-            0x0b, 0x00, 0x10, 0x04, 0x00, 0x03, 0x09, 0x00, 0x00, 0x0b, 0x40, 0x00, 0x00, 0x00,
+            0x0b, 0x81, 0xfc, 0x00, 0x10, 0x04, 0x00, 0x03, 0x09, 0x00, 0x00, 0x0b, 0x40, 0x00,
+            0x00, 0x00,
         ],
         0xd705,
     );
@@ -569,6 +571,189 @@ fn f018b_lists_take_their_directions_from_the_command() {
         0xd700,
     );
     assert_eq!(m.board.chip[0xc00..0xc04], [4, 3, 2, 1]);
+}
+
+/// The pixels of value `v` in full-colour columns of 4 cells at $4_0000
+/// (32 lines each), sorted by `(x, y)`.
+fn column_pixels(m: &Mega65, v: u8) -> Vec<(usize, usize)> {
+    (0..8 * 256)
+        .filter(|&i| m.board.chip[0x4_0000 + i] == v)
+        .map(|i| (i / 256 * 8 + i % 8, i % 256 / 8))
+        .collect()
+}
+
+#[test]
+fn dma_draws_lines() {
+    // From (x, y) = (5, 6), slope 1/2, 14 bytes: 12 pixels, the first one
+    // three times. X offset 256 - 8 to the next column of 4 cells.
+    let line = |mode: u8, start: u16, colour: u8| {
+        let mut m = stub();
+        let [lo, hi] = start.to_le_bytes();
+        dma_job(
+            &mut m,
+            &[
+                0x0a, 0x87, 0xf8, 0x88, 0x00, 0x8b, 0x00, 0x8c, 0x80, 0x8f, mode, 0x00, //
+                0x03, 14, 0, colour, 0, 0, lo, hi, 0x04, 0, 0,
+            ],
+            0xd705,
+        );
+        column_pixels(&m, colour)
+    };
+    let half = |i: usize| i.div_ceil(2);
+    let sorted = |mut v: Vec<(usize, usize)>| {
+        v.sort_by_key(|&(x, y)| (x / 8, y, x));
+        v
+    };
+    // After the wait of two steps one carry is in: the minor axis moves at
+    // steps 3, 5, 7 …, the major one from step 3 on.
+    let x_down = sorted((0..12).map(|i| (5 + i, 6 + half(i))).collect());
+    assert_eq!(line(0x80, 6 * 8 + 5, 9), x_down);
+    let x_up = sorted((0..12).map(|i| (5 + i, 20 - half(i))).collect());
+    assert_eq!(line(0xa0, 20 * 8 + 5, 9), x_up);
+    let y_right = sorted((0..12).map(|i| (5 + half(i), 6 + i)).collect());
+    assert_eq!(line(0xc0, 6 * 8 + 5, 9), y_right);
+    let y_left = sorted((0..12).map(|i| (10 - half(i), 6 + i)).collect());
+    assert_eq!(line(0xe0, 256 + 6 * 8 + 2, 9), y_left);
+}
+
+#[test]
+fn line_modes_y_offset_needs_address_bit_6_clear() {
+    // Y major, slope 0, Y offset $100, 14 bytes from line 0 of a cell.
+    let line = |start: u8| {
+        let mut m = stub();
+        dma_job(
+            &mut m,
+            &[
+                0x0a, 0x89, 0x00, 0x8a, 0x01, 0x8f, 0xc0, 0x00, //
+                0x03, 14, 0, 9, 0, 0, start, 0, 0x04, 0, 0,
+            ],
+            0xd705,
+        );
+        (0..0x400)
+            .filter(|&i| m.board.chip[0x4_0000 + i] == 9)
+            .collect::<Vec<_>>()
+    };
+    let rows = |from: usize, n: usize| (0..n).map(move |i| from + 8 * i);
+    assert!(rows(0, 8).chain(rows(0x140, 4)).eq(line(0)));
+    assert!(rows(0x40, 12).eq(line(0x40)), "no edge where bit 6 is set");
+}
+
+#[test]
+fn dma_scales_and_slants_textures() {
+    let mut m = stub();
+    for i in 0..64 {
+        m.board.chip[0x900 + i] = i as u8 + 1;
+    }
+    // Source step 1/2, destination 8 bytes: each texel two pixels high.
+    dma_job(
+        &mut m,
+        &[
+            0x0a, 0x82, 0x80, 0x83, 0x00, 0x84, 0x00, 0x85, 0x08, 0x00, //
+            0x00, 6, 0, 0x00, 0x09, 0, 0x00, 0x00, 0x04, 0, 0,
+        ],
+        0xd705,
+    );
+    let column: Vec<u8> = (0..7).map(|y| m.board.chip[0x4_0000 + 8 * y]).collect();
+    assert_eq!(column, [1, 1, 2, 2, 3, 3, 0]);
+    // The source along X with slope 1/2 downwards ($9B–$9F): the first
+    // texel three times.
+    dma_job(
+        &mut m,
+        &[
+            0x0a, 0x9b, 0x00, 0x9c, 0x80, 0x9f, 0x80, 0x00, //
+            0x00, 6, 0, 0x00, 0x09, 0, 0x00, 0x0a, 0x00, 0, 0,
+        ],
+        0xd705,
+    );
+    assert_eq!(m.board.chip[0xa00..0xa06], [1, 1, 1, 10, 11, 20]);
+    // A textured line: the destination's major axis moves at once.
+    dma_job(
+        &mut m,
+        &[
+            0x0a, 0x8f, 0xc0, 0x00, //
+            0x00, 4, 0, 0x00, 0x09, 0, 0x00, 0x00, 0x05, 0, 0,
+        ],
+        0xd705,
+    );
+    let column: Vec<u8> = (0..5).map(|y| m.board.chip[0x5_0000 + 8 * y]).collect();
+    assert_eq!(column, [1, 2, 3, 4, 0]);
+}
+
+#[test]
+fn f018b_banks_reach_other_megabytes_and_hold_is_in_the_command() {
+    let mut m = stub();
+    m.board.chip[0x900..0x904].copy_from_slice(&[1, 2, 3, 4]);
+    // Megabyte $7F and bank $14: $8040000; no hold.
+    dma_job(
+        &mut m,
+        &[
+            0x0b, 0x81, 0x7f, 0x00, 0x00, 4, 0, 0x00, 0x09, 0, 0x00, 0x00, 0x14, 0, 0, 0,
+        ],
+        0xd705,
+    );
+    let got: Vec<u8> = (0..4).map(|i| m.board.peek(0x0804_0000 + i)).collect();
+    assert_eq!(got, [1, 2, 3, 4]);
+    // Command bits 9 and 11 hold: the source, then the destination.
+    for (hi, want) in [(0x02, [1, 1, 1, 1]), (0x08, [4, 0, 0, 0])] {
+        m.board.chip[0xb00..0xb04].fill(0);
+        dma_job(
+            &mut m,
+            &[
+                0x0b, 0x00, 0x00, 4, 0, 0x00, 0x09, 0, 0x00, 0x0b, 0, hi, 0, 0,
+            ],
+            0xd705,
+        );
+        assert_eq!(m.board.chip[0xb00..0xb04], want);
+    }
+}
+
+#[test]
+fn dma_lengths_operations_and_times() {
+    let mut m = stub();
+    // $90: 65536 + 2 bytes; the option is gone in the chained job.
+    let clocks = dma_job(
+        &mut m,
+        &[
+            0x0a, 0x90, 1, 0x00, 0x07, 2, 0, 0x55, 0, 0, 0x00, 0x00, 0x04, 0, 0, //
+            0x00, 0x03, 3, 0, 0x66, 0, 0, 0x00, 0x0c, 0x00, 0, 0,
+        ],
+        0xd705,
+    );
+    assert_eq!(m.board.chip[0x5_0001], 0x55);
+    assert_eq!(m.board.chip[0x5_0002], 0);
+    assert_eq!(m.board.chip[0xc02..0xc04], [0x66, 0]);
+    assert_eq!(clocks, (2 + 4 + 11 + 0x1_0002) + (2 + 1 + 11 + 3));
+    // The guide's raster bars: 619 bytes copied with $81 $FF. With the loop
+    // around it (38 clocks) that is 1294, half a PAL raster.
+    let clocks = dma_job(
+        &mut m,
+        &[
+            0x81, 0xff, 0x00, 0x00, 0x6b, 0x02, 0x00, 0x09, 0x00, 0x20, 0x00, 0x1d, 0, 0,
+        ],
+        0xd705,
+    );
+    assert_eq!(clocks, 2 * 619 + 18);
+    // Swap does nothing and ends the chain.
+    dma_job(
+        &mut m,
+        &[
+            0x06, 1, 0, 0x02, 0x0c, 0, 0x00, 0x0d, 0, 0, 0, //
+            0x03, 1, 0, 0x77, 0, 0, 0x10, 0x0d, 0, 0, 0,
+        ],
+        0xd700,
+    );
+    assert_eq!((m.board.chip[0xd00], m.board.chip[0xd10]), (0, 0));
+    // A fill writes the transparent value, a copy leaves it out.
+    m.board.chip[0xe00..0xe04].copy_from_slice(&[7, 0x33, 7, 0x33]);
+    dma_job(
+        &mut m,
+        &[
+            0x0a, 0x86, 0x33, 0x07, 0x00, 0x04, 4, 0, 0x00, 0x0e, 0, 0x00, 0x0f, 0, 0, 0, //
+            0x00, 0x03, 1, 0, 0x33, 0, 0, 0x04, 0x0f, 0, 0, 0,
+        ],
+        0xd705,
+    );
+    assert_eq!(m.board.chip[0xf00..0xf05], [7, 0, 7, 0, 0x33]);
 }
 
 #[test]

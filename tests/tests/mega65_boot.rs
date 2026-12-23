@@ -514,6 +514,38 @@ fn official_rom_uses_the_attic_ram() {
     assert_eq!(phys(m, 0x0820_0000, 256), phys(m, 0x0810_0000, 256), "{t}");
 }
 
+/// An enhanced DMA list poked from BASIC 65: a line of slope 1/2 (options
+/// `$87`–`$8F`) into the attic RAM, over columns of 8 cells (512 bytes).
+#[test]
+#[ignore = "needs the official MEGA65 ROM"]
+fn official_rom_draws_a_line_by_dma() {
+    let mut m = official(&[], None);
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "NEW\n", 5);
+    enter(
+        m,
+        "10 DATA 11,129,128,135,248,136,1,139,0,140,128,143,128,0\n",
+        5,
+    );
+    enter(m, "20 DATA 3,32,0,7,0,0,0,0,0,0,0,0\n", 5);
+    enter(m, "30 FOR I=0 TO 25:READ A:POKE $1600+I,A:NEXT\n", 5);
+    enter(m, "40 POKE $D702,0:POKE $D701,$16:POKE $D705,0\n", 5);
+    enter(m, "RUN\n", 60);
+    // 32 bytes: the first pixel three times, then 29 more.
+    let got: Vec<usize> = (0..0x1000)
+        .zip(phys(m, 0x0800_0000, 0x1000))
+        .filter(|&(_, v)| v == 7)
+        .map(|(a, _)| a)
+        .collect();
+    let mut want: Vec<usize> = (0..30usize)
+        .map(|x| x / 8 * 512 + x % 8 + 8 * x.div_ceil(2))
+        .collect();
+    want.sort_unstable();
+    assert_eq!(got, want, "{}", screen(m));
+}
+
 /// BASIC 65 in NTSC: 480 lines a frame, the text at the top of the display
 /// area, a sprite at the C64's position; C64 mode; and the switch to PAL and
 /// back that the user guide's example makes with `$D06F`.
