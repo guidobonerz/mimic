@@ -484,6 +484,47 @@ fn official_rom_loads_from_a_1541() {
     assert!(run_until(m, "\nIEC OK", 500), "{}", screen(m));
 }
 
+/// tools/mega65_hwdisk.py's disk (`EMU_M65_HWDISK=hw.d81`) run in mimic: it
+/// measures and saves its results onto the disk, which is kept as
+/// target/tmp/mega65-hwdisk.d81 for `python tools/mega65_hwdisk.py results
+/// IN.d81 --against …` next to a real MEGA65's.
+#[test]
+#[ignore = "needs the official MEGA65 ROM and EMU_M65_HWDISK"]
+fn hardware_disk_measures_and_saves() {
+    let Ok(path) = std::env::var("EMU_M65_HWDISK") else {
+        eprintln!("EMU_M65_HWDISK not set");
+        return;
+    };
+    let mut m = official(&[], Some(std::fs::read(path).expect("EMU_M65_HWDISK")));
+    let m = m.as_mut();
+    assert!(run_until(m, "READY.", 400), "{}", screen(m));
+    run(m, 5);
+    enter(m, "RUN \"MEASURE\"\n", 0);
+    let done = run_until(m, "SAVED AS RESULTS", 3000);
+    eprintln!("{}", screen(m));
+    assert!(
+        done,
+        "PC {:?}",
+        m.debug_target(DeviceId("cpu")).unwrap().regs().get("PC")
+    );
+    let slot = m
+        .media_slots()
+        .into_iter()
+        .find(|s| s.name.starts_with("drive 0"))
+        .unwrap();
+    let slot = m.media_slot(slot.id).unwrap();
+    slot.flush().expect("flush");
+    let mut media = slot.eject().expect("the disk");
+    let mut data = vec![0u8; media.backend.len() as usize];
+    media.backend.read(0, &mut data).unwrap();
+    let disk = media::d64::D64::parse(&data).unwrap();
+    let (_, results) = disk.read_file(b"RESULTS").expect("no results");
+    assert_eq!(&results[2..10], b"MIMICM65");
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mega65-hwdisk.d81");
+    std::fs::write(&out, &data).unwrap();
+    eprintln!("saved {}", out.display());
+}
+
 /// Tool: type `M65_TYPE` (lines split at `|`; `~N` alone waits N frames)
 /// into the official ROM and print the screen after each line.
 #[test]
