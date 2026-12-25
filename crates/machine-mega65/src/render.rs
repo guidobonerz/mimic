@@ -82,9 +82,10 @@
 //! Kept as the core does it: transparent pixels of full-colour characters
 //! count as foreground until a GOTOX without the foreground flag.
 //!
-//! Not yet: H1280, bitmaps with 16-bit colour cells, characters from the
-//! attic RAM (`$D063` bit 7), the output filters (SMTH, PALEMU). The buffer
-//! has no limit by raster time, what a line leaves unpainted shows the
+//! **Output filters** ([`filter`]): SMTH and PALEMU (`$D054` bits 3 and 5).
+//!
+//! Not yet: H1280, bitmaps with FCLRLO or FCLRHI set (the core draws them as
+//! full-colour characters from the bitmap's addresses). The buffer has no limit by raster time, what a line leaves unpainted shows the
 //! background (in the core an earlier line's pixels), NORRDEL and
 //! ALPHADELAY do nothing. Bitplanes switched
 //! on below their first line show at once (in the core with the next frame);
@@ -237,6 +238,68 @@ pub fn line(b: &Board, y: u16, blink: bool, out: &mut [Rgb8]) -> (u8, u8) {
     hits
 }
 
+/// Whether [`filter`] changes anything.
+#[inline]
+pub fn filtered(b: &Board) -> bool {
+    b.vic.regs[0x54] & 0x28 != 0
+}
+
+/// The VIC-IV's output filters, which a program switches on, over the
+/// finished row `y`; the debugger's views show the picture without them.
+///
+/// SMTH (`$D054` bit 3): each pixel is the mean of itself, the one to its
+/// right and the two to its left. PALEMU (bit 5; not with V400 unless DBLRR
+/// is set): every second row at half brightness, every second column a
+/// little darker, more with SHDEMU (`$D053` bit 6). Which columns are the
+/// darker ones was not followed through the core's pipeline.
+#[cold]
+#[inline(never)]
+pub fn filter(b: &Board, y: u16, row: &mut [Rgb8]) {
+    let r = &b.vic.regs;
+    if r[0x54] & 0x08 != 0 {
+        // Beyond the edges the border goes on.
+        let (Some(&first), Some(&end)) = (row.first(), row.last()) else {
+            return;
+        };
+        let (mut before, mut last) = (first, first);
+        for x in 0..row.len() {
+            let here = row[x];
+            let next = row.get(x + 1).copied().unwrap_or(end);
+            let mean = |f: fn(Rgb8) -> u8| {
+                let sum: u16 = [before, last, here, next]
+                    .map(|p| u16::from(f(p)))
+                    .iter()
+                    .sum();
+                (sum / 4) as u8
+            };
+            row[x] = Rgb8 {
+                r: mean(|p| p.r),
+                g: mean(|p| p.g),
+                b: mean(|p| p.b),
+            };
+            (before, last) = (last, here);
+        }
+    }
+    let v400 = r[0x31] & 0x08 != 0 && r[0x51] & 0x40 == 0;
+    if r[0x54] & 0x20 != 0 && !v400 {
+        let column = if r[0x53] & 0x40 != 0 { 32 } else { 16 };
+        let light = if y.is_multiple_of(2) { 256 } else { 128 };
+        for (x, p) in row.iter_mut().enumerate() {
+            let light = if x % 2 != 0 {
+                light - column
+            } else {
+                light.min(255)
+            };
+            let dim = |v: u8| ((u32::from(v) * light) >> 8) as u8;
+            *p = Rgb8 {
+                r: dim(p.r),
+                g: dim(p.g),
+                b: dim(p.b),
+            };
+        }
+    }
+}
+
 /// The alpha compositor (ALPHEN, `$D054` bit 7): every pixel is mixed with
 /// the background colour (`$D021`), text by its alpha value (characters with
 /// the alpha attribute; `$FF` for all others), sprites with their bit in
@@ -300,7 +363,7 @@ impl Rrb {
 /// Which character row and pixel row the line `n` lines below the text's
 /// start `start` shows, and whether it repeats the line before. CHRYSCL
 /// (`$D05B`) + 1 lines show a pixel row; DBLRR (`dbl`) counts only every
-/// second line.
+/// second line (from the text's start; the core's parity may be a line off).
 ///
 /// The usual values take the short way. For the others this follows the
 /// core's counters, which work out only for some: with CHRYSCL 2 the rows
@@ -424,7 +487,7 @@ fn text(b: &Board, y: u16, blink: bool, l: &mut Line, (left, right): (usize, usi
     let chr16 = r[0x54] & 0x01 != 0;
     let bytes: u32 = if chr16 { 2 } else { 1 };
     let ecm = r[0x11] & 0x40 != 0;
-    let bmm = r[0x11] & 0x20 != 0 && !chr16;
+    let bmm = r[0x11] & 0x20 != 0;
     let mcm = r[0x16] & 0x10 != 0;
     let attr = r[0x31] & 0x20 != 0;
     let bold_is_alt = r[0x53] & 0x10 != 0;
@@ -443,13 +506,17 @@ fn text(b: &Board, y: u16, blink: bool, l: &mut Line, (left, right): (usize, usi
                 .find(|i| [0, 1].map(|n| b.chip[(at + 2 * i + n) % CHIP_RAM]) == [0xff; 2]),
         }
     };
-    let first = if chr16 {
+    let first = if chr16 && !bmm {
         (0..row).fold(0, |at, _| {
             (at + end_mark(at).map_or(step, |i| 2 * i as u32 + 2)) & 0xffff
         })
     } else {
         row * step
     };
+
+    // Full-colour data from the first 512 KB of the attic RAM.
+    let attic = r[0x63] & 0x80 != 0;
+    let glyph = |a: u32| if attic { b.attic.peek(a) } else { ram(b, a) };
 
     let mut rrb = Rrb {
         cells: [Cell::plain(bg); 1024],
@@ -502,13 +569,26 @@ fn text(b: &Board, y: u16, blink: bool, l: &mut Line, (left, right): (usize, usi
         let c0 = b.colour[((colptr + at) & 0x7fff) as usize];
         if bmm {
             let align = if h640 { 0x3fff } else { 0x1fff };
-            let byte = ram(b, (charptr & !align) + (first + col) * 8 + u32::from(prow));
-            let colour = if attr { c0 } else { c0 & 0x0f };
+            // With 16-bit cells the bytes of the screen are the two colours;
+            // the core then skips every second cell of the bitmap, too, and
+            // doubles the row's offset in the screen only.
+            let byte = ram(b, (charptr & !align) + at * 8 + u32::from(prow));
+            let (c, high, low) = if chr16 {
+                let at16 = screen + first + at;
+                (
+                    b.colour[((colptr + at + 1) & 0x7fff) as usize],
+                    ram(b, at16),
+                    ram(b, at16 + 1),
+                )
+            } else {
+                (c0, s0 >> 4, s0 & 0x0f)
+            };
+            let colour = if attr { c } else { c & 0x0f };
             let cs = match (mcm, ecm) {
                 // ECM with a bitmap is black.
                 (_, true) => [0; 4],
-                (true, _) => [bg, s0 >> 4, s0 & 0x0f, colour],
-                (false, _) => [s0 & 0x0f, s0 >> 4, 0, 0],
+                (true, _) => [bg, high, low, colour],
+                (false, _) => [low, high, 0, 0],
             };
             paint(&mut rrb, byte, mcm, cs, 8, false, (true, true, false));
             if rrb.pos >= 720 {
@@ -624,14 +704,16 @@ fn text(b: &Board, y: u16, blink: bool, l: &mut Line, (left, right): (usize, usi
                 7 - i
             };
             let mut p = if ncm {
-                let byte = ram(b, line * 8 + i / 2);
+                // From the attic RAM a flip turns the bytes, not the nybbles.
+                let i = if attic && hflip { i ^ 1 } else { i };
+                let byte = glyph(line * 8 + i / 2);
                 if i % 2 == 0 {
                     byte & 0x0f
                 } else {
                     byte >> 4
                 }
             } else {
-                ram(b, line * 8 + i)
+                glyph(line * 8 + i)
             };
             let most = if ncm { 0x0f } else { 0xff };
             if alpha && reverse {

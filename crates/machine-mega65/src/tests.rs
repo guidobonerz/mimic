@@ -1079,6 +1079,96 @@ fn attributes_blink_and_the_colours_of_16_bit_characters() {
     assert_eq!(two(&m, true)[0].r, 0xb0);
 }
 
+#[test]
+fn bitmaps_with_16_bit_cells_take_two_colour_bytes() {
+    let mut m = video();
+    let c = rom_colour;
+    let b = &mut m.board;
+    b.write(cpu(0xd011), 0x3b);
+    b.write(cpu(0xd018), 0x18); // the bitmap at $2000
+    b.vic.regs[0x54] |= 1;
+    b.chip[0x0400..0x0404].copy_from_slice(&[2, 7, 5, 3]);
+    b.chip[0x2000] = 0b1010_0000;
+    b.chip[0x2010] = 0x80; // card 1: two cells on
+    let l = render_line(&m, 88);
+    assert_eq!(
+        [0, 1, 2, 8, 9].map(|x| l[40 + 2 * x]),
+        [2, 7, 2, 5, 3].map(c)
+    );
+    // Row 1: 40 cells on in the bitmap, 80 bytes in the screen.
+    m.board.chip[0x0450..0x0452].copy_from_slice(&[4, 1]);
+    m.board.chip[0x2000 + 40 * 8] = 0x80;
+    let l = render_line(&m, 104);
+    assert_eq!([0, 1].map(|x| l[40 + 2 * x]), [4, 1].map(c));
+    // Multicolour: pair 01 the first byte, 10 the second, 11 the second
+    // colour RAM byte.
+    m.board.vic.regs[0x16] |= 0x10;
+    m.board.chip[0x2000] = 0b0110_1100;
+    m.board.colour[1] = 5;
+    let l = render_line(&m, 88);
+    assert_eq!([0, 2, 4, 6].map(|x| l[40 + 2 * x]), [2, 7, 5, 6].map(c));
+}
+
+#[test]
+fn full_colour_characters_from_the_attic_ram() {
+    let mut m = video();
+    let c = rom_colour;
+    for i in 0..8 {
+        m.board.write(0x0800_4000 + i, 1 + i as u8);
+        m.board.write(0x0800_4040 + i, 0x21);
+    }
+    m.board.chip[0x4000] = 9;
+    let px = |m: &Mega65, n: usize| {
+        let l = render_line(m, 88);
+        (0..n).map(|x| l[40 + 2 * x]).collect::<Vec<_>>()
+    };
+    rrb(&mut m, &[(0x100, 0, 0)]);
+    assert_eq!(px(&m, 1), [c(9)]);
+    m.board.vic.regs[0x63] |= 0x80;
+    assert_eq!(px(&m, 3), [1, 2, 3].map(c));
+    rrb(&mut m, &[(0x100, 0x40, 0)]);
+    assert_eq!(px(&m, 3), [8, 7, 6].map(c), "flipped");
+    // Nybbles: the flip leaves their order in the byte.
+    rrb(&mut m, &[(0x101, 0x08, 0)]);
+    assert_eq!(px(&m, 2), [1, 2].map(c));
+    rrb(&mut m, &[(0x101, 0x48, 0)]);
+    assert_eq!(px(&m, 2), [1, 2].map(c));
+}
+
+#[test]
+fn output_filters_smooth_and_darken() {
+    let mut m = video();
+    let grey = |v: u8| Rgb8 { r: v, g: v, b: v };
+    let run = |m: &Mega65, y| {
+        let mut row = [0, 0, 0, 200, 0, 0, 0, 80].map(grey);
+        assert_eq!(
+            render::filtered(&m.board),
+            m.board.vic.regs[0x54] & 0x28 != 0
+        );
+        render::filter(&m.board, y, &mut row);
+        row.map(|p| p.g)
+    };
+    assert_eq!(run(&m, 0), [0, 0, 0, 200, 0, 0, 0, 80]);
+    m.board.vic.regs[0x54] |= 0x08;
+    assert_eq!(run(&m, 0), [0, 0, 50, 50, 50, 50, 20, 40]);
+    m.board.vic.regs[0x54] = 0x60;
+    let mut row = [grey(255); 2];
+    render::filter(&m.board, 0, &mut row);
+    assert_eq!(row, [grey(254), grey(239)]);
+    let mut row = [grey(255); 2];
+    render::filter(&m.board, 1, &mut row);
+    assert_eq!(row, [grey(127), grey(111)]);
+    m.board.vic.regs[0x53] |= 0x40;
+    let mut row = [grey(255); 2];
+    render::filter(&m.board, 1, &mut row);
+    assert_eq!(row, [grey(127), grey(95)]);
+    // Not with 400 lines, except with DBLRR.
+    m.board.vic.regs[0x31] |= 0x08;
+    assert_eq!(run(&m, 1)[3], 200);
+    m.board.vic.regs[0x51] |= 0x40;
+    assert_eq!(run(&m, 1)[3], 75);
+}
+
 /// Plain text has a short way of its own; CHARY16 (without an effect on
 /// characters from RAM) takes the long one.
 #[test]

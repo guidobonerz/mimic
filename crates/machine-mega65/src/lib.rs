@@ -382,6 +382,9 @@ impl Mega65 {
             if y < self.timing.height {
                 let row = &mut self.fb[(y * WIDTH) as usize..((y + 1) * WIDTH) as usize];
                 let (ss, sd) = render::line(&self.board, row_nr as u16, blink, row);
+                if render::filtered(&self.board) {
+                    render::filter(&self.board, row_nr as u16, row);
+                }
                 self.board.vic.collide(ss, sd);
             }
         }
