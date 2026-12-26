@@ -94,7 +94,7 @@ usage: mimic-desktop [options]
   --model NAME          model variant (Atari: 130xe, Amiga: 1200 ...)
   --videoformat FORMAT  pal, ntsc or auto (machine default; Atari 2600: detect)
   --prg FILE            program (PRG/T64, Atari XEX) to load and run
-  --sd PATH             Ultimate 64 Elite II: the SD card, an image file or a
+  --sd PATH             Ultimate 64 Elite II, MEGA65: the SD card, an image or a
                         folder (shown as a FAT32 volume, changes written back)
   --usb PATH            Ultimate 64 Elite II: a USB stick, the same; repeat for
                         the hub's ports 2 and 3
@@ -754,7 +754,7 @@ fn build_machine(args: &mut Args) -> Result<Box<dyn Machine>, String> {
             .chain(args.disk.iter().skip(drives.len()).cloned())
             .collect();
     }
-    media_backends::block::insert_all(m.as_mut(), args.sd.as_deref(), &args.usb)?;
+    media_backends::block::insert_all(m.as_mut(), &args.machine, args.sd.as_deref(), &args.usb)?;
     if let Some(t) = &args.tape {
         let slot = m
             .media_slots()

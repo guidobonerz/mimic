@@ -29,6 +29,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Video (`--videoformat
     ["`pet`", "Commodore PET", "`4032` (Standard), `2001`, `3032`, `8032`", "–"],
     ["`c16`, `plus4`", "Commodore 16, Plus/4", "–", "`pal` (Standard), `ntsc`"],
     ["`c128`", "Commodore 128 (40 und 80 Zeichen, Z80)", "–", "`pal` (Standard), `ntsc`"],
+    ["`mega65`", "MEGA65 (BASIC 65, C64-Modus)", "–", "`pal` (Standard), `ntsc`"],
     ["`atari8`", "Atari 400/800/800XL/65XE/130XE",
      "`800xl` (Standard), `65xe`, `130xe`, `800`, `400`", "`pal` (Standard), `ntsc`"],
     ["`atari2600`", "Atari 2600 (VCS)", "–", "`auto` (Standard: NTSC oder PAL nach der "
@@ -43,7 +44,10 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Video (`--videoformat
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (Standard nach der Region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
     ["`channelf`", "Saba Videoplay / Fairchild Channel F", "`videoplay` (Standard), `videoplay2`, `channelf`, `channelf2`", "–"],
+    ["`trs80`", "Tandy TRS-80 Model I, Model III", "`1` (Standard), `3`", "–"],
     ["`max80`", "Lobo MAX-80", "`max80`", "–"],
+    ["`bbc`", "Acorn BBC Micro, Master 128", "`b` (Standard), `bplus`, `bplus128`, `master`", "–"],
+    ["`ti99`", "Texas Instruments TI-99/4A", "–", "`ntsc` (Standard), `pal`"],
     ["`sega8`", "Sega SG-1000 / SC-3000 / Master System / Game Gear", "`sg1000` (Standard), `sg1000ii`, `sc3000`, `sc3000h`, `mark3`, `sms`, `sms2`, `gg`", "`ntsc` (Standard), `pal`"],
     ["`msx`", "MSX", "`msx1` (Standard), `msx2`", "ohne Angabe nach dem BIOS; `ntsc`, `pal`"],
     ["`kc85`", "Robotron KC85/2, /3, /4, /5", "`4` (Standard), `2`, `3`, `5`", "–"],
@@ -51,6 +55,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Video (`--videoformat
     ["`snes`", "Super Nintendo / Super Famicom", "–", "`ntsc` (Standard), `pal`"],
     ["`vectrex`", "Vectrex (Vektorbildschirm)", "`vectrex`", "–"],
     ["`imsai`", "IMSAI 8080 (Frontplatte; Terminal auf F12)", "`8080`", "–"],
+    ["`keypunch`", "Kartenlocher IBM 029", "`029`", "–"],
     ["`logophor16`", "Logophor 16, mimics eigener Steampunk-Rechner (ROM eingebaut; Profil `logophor16` startet den Desktop Panorama)", "`16`", "–"],
     ["`archimedes`", "Acorn Archimedes", "`a310` (Standard), `a305`, `a440`, `a3000`", "–"],
     ["`apple2`", "Apple II, II+, IIe", "`iie` (enhanced IIe, Standard), `iie-unenhanced`, "
@@ -148,6 +153,7 @@ table(["Ordner", "Maschine", "ROMs (Beispielnamen und Größen)"], [
     ["`pet/`", "PET", "BASIC, Editor, KERNAL und Zeichen-ROM je Modell"],
     ["`plus4/`", "C16, Plus/4", "KERNAL, BASIC; optional 3-plus-1"],
     ["`c128/`", "C128", "KERNAL, BASIC, Zeichen-ROM; optional Funktions-ROM"],
+    ["`mega65/`", "MEGA65", "`mega65.rom` (128 KB): das offizielle ROM (BASIC 65) oder die freien Open ROMs"],
     ["`atari/`", "Atari 8-Bit", "XL-OS `atarixl.rom` (16 KB), BASIC `ataribas.rom` (8 KB); "
      "für 400/800 OS-B `atariosb.rom` (10 KB)"],
     ["`cpc/`", "Amstrad CPC", "`os464`/`basic1-0`, `os664`/`basic664`, `os6128`/`basic1-1` "
@@ -165,6 +171,17 @@ table(["Ordner", "Maschine", "ROMs (Beispielnamen und Größen)"], [
      "`caos__e0.853`, `basic_c0.853`; `caos__e0.854`, `caos__c0.854`, `basic_c0.854`; "
      "`caos__e0.855`, `caos__c0.855`, `basic_c0.855`; optional Modul-ROMs `m006.rom` … "
      "und das ROM 2.0 der Floppy D004 `floppy20.rom`"],
+    ["`trs80/`", "Tandy TRS-80", "Model I: `m1l2_1.3.bin` (Level II, 12 KB), `m1l1.bin` (Level I, 4 KB); "
+     "Model III: `model3.rom` (14 KB)"],
+    ["`max80/`", "Lobo MAX-80", "das Boot-ROM `max80.e12` (512 Byte)"],
+    ["`ti99/`", "TI-99/4A", "`994AROM.BIN` (8 KB), `994AGROM.BIN` (24 KB); optional das "
+     "`DISK.BIN` des Diskettencontrollers (8 KB) und das Sprach-ROM `SPCHROM.BIN` (32 KB)"],
+    ["`bbc/`", "BBC Micro", "Model B `os12.rom`, `basic2.rom`, optional `dfs-1.20.rom`; B+ "
+     "`bplus-mos.rom`, `dfs-2.26.rom`; Master 128 in `bbc/master320`; siehe den BBC-Micro-Abschnitt"],
+    ["`archimedes/`", "Archimedes", "`rom311`, `rom310`, `rom300` (je 2 MB), `rom200`, `rom120` "
+     "(je 512 KB); eines genügt"],
+    ["`channelf/` (oder `videoplay/`)", "Saba Videoplay, Channel F", "`sl90025` oder `sl31253`, und `sl31254` (je 1 KB)"],
+    ["`gameboy/`", "Game Boy", "optional: das Boot-ROM `dmg_boot.bin` (256 Byte)"],
     ["`msx/`", "MSX", "32 KB MSX1-BIOS oder C-BIOS (`python tools/fetch_cbios.py`); MSX2: Haupt-ROM 32 KB und Sub-ROM 16 KB"],
     ["`snes/`", "SNES", "optional: das 64-Byte-Sound-Boot-ROM `spc700.rom`"],
     ["`vectrex/`", "Vectrex", "das 8-KB-System-ROM (Executive und Mine Storm); ein 4-KB-Abbild "
@@ -178,7 +195,8 @@ table(["Ordner", "Maschine", "ROMs (Beispielnamen und Größen)"], [
      "342-0220/0221, 342-0341/0342, 342-0701/0702)"],
     ["`drives/`", "Diskettenlaufwerke", "`dos1541`, `dos1571`, `dos1581`, `dos1551` (16 KB, 318008-01)"],
 ], [0.14, 0.16, 0.70])
-p("Atari 2600 und NES haben kein System-ROM: das Programm steckt im Modul.")
+p("Atari 2600, NES und Mega Drive brauchen kein System-ROM: das Programm steckt "
+  "im Modul. Auch der IMSAI 8080, der IBM 029 und der Logophor 16 brauchen keins.")
 note("""Viele Maschinen nehmen `--option roms=stub`: ein winziges eingebautes
 Programm statt der echten ROMs. Es ist für Tests gedacht (es zeigt ein
 Testbild oder startet einfache Module); echte Software braucht die
@@ -234,6 +252,8 @@ bullets(
     "Xbox-Pad); **SAVE MAPPING** merkt sich JOY KEYS, JOY PORT und PAD FIRE für die "
     "Maschine, so dass der nächste Start sie nimmt (`--input DATEI.toml` lädt eine "
     "andere).",
+    "**LINE COLOR** und **AFTERGLOW** (Vectrex) stellen die Farbe der Linien und "
+    "die Dauer ihres Nachleuchtens ein, siehe den Vectrex-Abschnitt.",
     "**Overlays** zum Debuggen erscheinen als OFF/ON-Schalter: **BEAM** (die Position "
     "des Strahls), **RASTER LINES** (jede 8. Rasterzeile gestrichelt, jede 32. mit ihrer "
     "Nummer) und die Overlays der Maschine, etwa **VIC-II SPRITES** (ein Rahmen um "
@@ -874,8 +894,11 @@ unterstützt.""")
 
 h2("Vectrex")
 p("""Der Vectrex zeichnet mit einem analog gesteuerten Strahl, nicht mit
-Pixeln. mimic folgt dem Strahl und zeigt im Fenster ein gerendertes Bild
-davon (Hochformat, 800 × 1000 Pixel).""")
+Pixeln. mimic folgt dem Strahl: das Desktop-Programm zeichnet seine Linien
+auf der Grafikkarte in der Größe des Fensters, so dass sie auch in einem
+kleinen Fenster glatt bleiben. Schnappschüsse, Aufnahmen und die rohe
+Vorschau zeigen das eigene Bild der Maschine (Hochformat, 800 × 1000
+Pixel).""")
 table(["Option", "Werte"], [
     ["`port1`", "`controller` (Standard) oder `none`"],
     ["`port2`", "`controller` (Standard), `lightpen`, `imager` (3D Imager) oder `none`"],
@@ -898,17 +921,28 @@ bullets(
     "Farbfilter); das Bild zeigt das mit `eye` gewählte Auge.",
     "**Nachleuchten.** Der Standardmonitor `vectrex` zeichnet jede Linie mit ihrem "
     "Nachglühen ab dem Moment, in dem der Strahl sie zieht: bewegte Objekte ziehen "
-    "eine schwache Spur, ein stehendes Bild bleibt so hell wie ohne. `--crt raw` "
-    "zeigt das Bild der Maschine ohne Nachleuchten.",
+    "eine schwache Spur, ein stehendes Bild bleibt so hell wie ohne. Der Schalter "
+    "**AFTERGLOW** im Panel oder `--afterglow` stellt es ein: `off`, `short` (6 ms, "
+    "Standard), `medium` (25 ms), `long` (60 ms) oder auf der Kommandozeile eine "
+    "Zeit in ms. `--crt raw` zeigt das Bild ohne Nachleuchten.",
+    "**Linienfarbe.** Der Schalter **LINE COLOR** im Panel oder `--vector-color`: "
+    "`phosphor` (die eigene der Maschine, Standard), `white`, `yellow`, `amber`, "
+    "`turquoise`, `light-blue`, `light-green`. Die farbigen Linien des 3D Imagers "
+    "behalten ihre Farben. In einem eigenen Monitorprofil heißen die beiden Werte "
+    "`vector_color` und `phosphor_ms`.",
     "**Overlays.** Die farbigen Folien der Spiele sind eigene Bilder (PNG) im Ordner "
     "`~/.mimic/overlays/vectrex/`, benannt wie die Cartridge (`scramble.png` zu "
-    "`Scramble.vec`, `minestorm.png` für das eingebaute Spiel); mimic liefert keine "
-    "mit. Transparente Stellen lassen das Bild durch, farbige färben es; das Overlay "
+    "`Scramble.vec`, `minestorm.png` für das eingebaute Spiel); Groß- und "
+    "Kleinschreibung, Satzzeichen und Zusätze in Klammern wie `(1982)` sind egal. "
+    "mimic liefert keine mit; `python tools/fetch_vectrex_overlays.py` (im "
+    "Quellbaum) lädt 85 Stück aus Raph Kosters Sammlung in diesen Ordner. "
+    "Transparente Stellen lassen das Bild durch, farbige färben es; das Overlay "
     "wechselt mit der Cartridge, `--overlay DATEI` wählt eins fest, `--overlay none` "
     "keins.",
 )
 code("""mimic-desktop --machine vectrex --cart "Scramble (1982).vec"
 mimic-desktop --machine vectrex --option lines=soft --cart game.vec
+mimic-desktop --machine vectrex --vector-color amber --afterglow long
 mimic-desktop --machine vectrex --option port2=imager --cart 3d-game.vec""")
 
 h2("Apple II")
@@ -1030,7 +1064,7 @@ erhalten, nicht zwischen Sitzungen. Die Grafikansichten des Debuggers:
 SAA5050).""")
 
 h2("MEGA65")
-p("""Der MEGA65 startet sein ROM direkt (noch ohne Hypervisor): die 128 KB
+p("""Der MEGA65 startet sein ROM direkt (oder über seinen Hypervisor, siehe unten): die 128 KB
 große `mega65.rom` im Ordner `mega65` des ROM-Ordners, die MEGA65 Open ROMs
 oder das offizielle ROM (erprobt: 920413 mit BASIC 65 und `GO64`; das BASIC
 der Open ROMs von 2021 beantwortet Zahlen mit „?NOT IMPLEMENTED ERROR“).
@@ -1046,8 +1080,34 @@ table(["Option", "Werte"], [
     ["`drive8`", "`1541`, `1571`, `1581` (echtes Laufwerk, braucht sein DOS-ROM), `virtual`, `none`"],
     ["`rtc`", "der Start der Uhr, etwa `2026-12-22T10:20` (Standard 2000-01-01), oder `host`: "
      "die Zeit des Rechners (braucht das Netz)"],
+    ["`printer`", "`on`, `4`, `5`: ein Drucker am seriellen Bus (`OPEN 4,4`)"],
+    ["`boot`", "`direct` (Standard) oder `hyppo`: Start über den echten Hypervisor"],
     ["`roms`", "`stub`: ein kleines Test-ROM von mimic"],
 ], [0.22, 0.78])
+p("""**Start über den Hypervisor und der Freezer.** Mit `--option boot=hyppo`
+und der Datei `HICKUP.M65` (16 KB) im Ordner `mega65` des ROM-Ordners startet
+die Maschine wie die echte von ihrer SD-Karte: `--sd` nimmt ein Kartenabbild
+oder einen Ordner Ihres Rechners. In den Ordner gehören `MEGA65.ROM` (das
+128-KB-ROM), `MEGA65.D81` (die Diskette, die beim Start in Laufwerk 8 liegt),
+weitere D81-Abbilder für `MOUNT "NAME.D81"` und `FREEZER.M65`. Änderungen
+werden in den Ordner zurückgeschrieben. Eine halbe Sekunde RESTORE (Bild↑)
+hält das Programm an und öffnet den Freezer; F3 setzt es dort fort. Der
+Freezer legt seine Zustände und die Einstellungen der Karte in der Datei
+`.mimic-mega65-system` im Ordner ab. Ohne Karte startet das ROM aus dem
+ROM-Ordner.""")
+bullets(
+    "**Video.** Standard ist PAL (720 × 576), NTSC (720 × 480, 60 Hz) mit "
+    "`--videoformat ntsc`; ein Programm kann im Betrieb umschalten (`$D06F` Bit 7).",
+    "**Bild.** Die Modi von VIC-II, VIC-III und VIC-IV: 40 und 80 Zeichen, 16-Bit- und "
+    "Full-Colour-Zeichen mit mehreren Ebenen in einer Textzeile (Raster Rewrite "
+    "Buffer), Skalierung und Alpha-Blending, Bitplanes, Sprites mit 16 Farben und "
+    "VIC-IV-Größen, die Ausgabefilter für Glättung und PAL-Bild.",
+    "**Ton.** Vier SIDs in Stereo und vier Sample-Kanäle per DMA; die SIDs liegen zu "
+    "etwa 75 zu 25 % auf ihrer Seite, wie im Mischer der echten Maschine.",
+    "**Speicher und DMA.** 8 MB Attic-RAM ab `$8000000`; der DMAgic kopiert, füllt, "
+    "zeichnet Linien und liest Texturen schräg aus.",
+    "**Noch nicht da.** Der 1280-Pixel-Modus.",
+)
 p("""Tasten: die Pfeiltasten sind die vier Cursortasten, Esc = ESC, Tab = TAB,
 linke Strg = CTRL, linke Windows-Taste = MEGA, linke Alt = ALT, Ende =
 RUN/STOP, Bild↑ = RESTORE, Bild↓ = HELP, Rollen = NO SCROLL, Feststelltaste =
@@ -1160,7 +1220,7 @@ Zeilen, Phosphor) kommen danach dazu. `--crt PROFIL` wählt das Aussehen;
 ohne Angabe benutzt jede Maschine den Monitor, mit dem sie ausgeliefert
 wurde.""")
 table(["Profil", "Verwendung"], [
-    ["`raw`", "scharfe Pixel, keine Effekte (Standard bei NES, ColecoVision und Vectrex)"],
+    ["`raw`", "scharfe Pixel, keine Effekte (Standard bei NES und ColecoVision)"],
     ["`1702`, `1084s`", "Commodore-Monitore über S-Video (C64, VIC-20, C16/Plus/4, C128)"],
     ["`1084s-rgb`", "der 1084S an seinem RGB-Eingang (Amiga, SNES, C128 VDC)"],
     ["`tv`, `pal-tv`, `ntsc-tv`", "ein Fernseher über Composite (Atari, ZX81, ZX Spectrum, Apple II, MSX)"],
@@ -1169,8 +1229,8 @@ table(["Profil", "Verwendung"], [
     ["`gt65`", "Amstrad-Grünmonitor"],
     ["`mac`", "der eingebaute Schwarzweißmonitor des kompakten Macintosh"],
     ["`logophor`, `logophor-scope`", "der Monitor des Logophor 16: eine RGB-Röhre mit deutlichen Rasterlinien und seine grüne Leuchtröhre mit Glühen und Nachleuchten; das Programm schaltet um (Panoramas Oszilloskop-Theme), der Monitor folgt"],
-    ["`vectrex`", "die Röhre des Vectrex: leuchtende Linien, die ab dem Moment nachglimmen, in dem der Strahl sie zeichnet (früh gezeichnete Linien sind beim Bildende heller als späte, bewegte Linien ziehen eine Spur); `phosphor_ms` legt die Abklingzeit fest (Standard 6 ms)"],
-    ["`lite`", "nur Seitenverhältnis und leichte Zeilen, für langsame Rechner und die Web-Fassung"],
+    ["`vectrex`", "die Röhre des Vectrex: leuchtende Linien, die ab dem Moment nachglimmen, in dem der Strahl sie zeichnet (früh gezeichnete Linien sind beim Bildende heller als späte, bewegte Linien ziehen eine Spur); `phosphor_ms` legt die Abklingzeit fest (Standard 6 ms), `vector_color` die Linienfarbe"],
+    ["`lite`", "nur Seitenverhältnis und leichte Zeilen, für langsame Rechner und die Web-Fassung (Standard beim MEGA65)"],
 ], [0.30, 0.70])
 p("""Neben dem Signal (Composite, S-Video, RGB, monochrom) legt ein Profil
 Zeilen, die Phosphormaske (`shadow`, `aperture` oder `slot` mit Stärke und
@@ -1287,6 +1347,23 @@ bullets(
     "**Geräte und Medien:** Geräte in Anschlüsse stecken, Medien einlegen und "
     "auswerfen, Eingaben einspeisen und aufzeichnen.",
 )
+h2("BASIC-Programme debuggen")
+p("""Auf Maschinen mit einem BASIC im ROM folgt der Debugger auch dem
+BASIC-Programm selbst: auflisten, an einer Zeile halten, nach Anweisung oder
+Zeile schreiten, über GOSUBs hinweg und aus ihnen heraus, Variablen ansehen
+und ändern, die offenen Schleifen und GOSUBs zeigen.""")
+code("""python tools/polydbg.py basic list
+python tools/polydbg.py basic break 100      # vor Zeile 100 halten
+python tools/polydbg.py basic step line      # oder: statement, over, out
+python tools/polydbg.py basic vars
+python tools/polydbg.py basic set A 42
+python tools/polydbg.py basic stack""")
+p("""Das geht auf C64, VIC-20, PET, C16, Plus/4 und C128, dem MEGA65
+(BASIC 65 des offiziellen ROMs, nicht das BASIC der Open ROMs; auch im
+C64-Modus), Apple II+ und IIe (Applesoft), TRS-80, MSX, ZX81, ZX Spectrum,
+Atari 8-Bit, CPC, BBC Micro, Archimedes, KC85 und TI-99/4A, jeweils mit den
+echten ROMs. Auf dem MEGA65 gibt es die Variablen A bis Z immer; aufgelistet
+werden sie nur, wenn sie nicht null sind.""")
 h2("VICE-Binärmonitor (VS64 und andere)")
 p("""Mit `--vice` spricht mimic auch das Binärmonitor-Protokoll des
 VICE-Emulators. Werkzeuge wie VS64 (Visual Studio Code), C64 Studio oder
@@ -1411,6 +1488,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Videoformate (`--vide
     ["`pet`", "Commodore PET", "`4032` (Standard), `2001`, `3032`, `8032`", "–"],
     ["`c16`, `plus4`", "Commodore 16, Plus/4", "–", "`pal` (Standard), `ntsc`"],
     ["`c128`", "Commodore 128", "–", "`pal` (Standard), `ntsc`"],
+    ["`mega65`", "MEGA65", "–", "`pal` (Standard), `ntsc`"],
     ["`atari8`", "Atari 400/800/800XL/65XE/130XE",
      "`800xl` (Standard), `65xe`, `130xe`, `800`, `400`", "`pal` (Standard), `ntsc`"],
     ["`atari2600`", "Atari 2600 (VCS)", "–", "`auto` (Standard: aus dem Programm), "
@@ -1425,7 +1503,10 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Videoformate (`--vide
     ["`megadrive`", "Sega Mega Drive / Genesis", "`megadrive`", "`ntsc`, `pal` (Standard nach der Region)"],
     ["`gameboy`", "Nintendo Game Boy", "`dmg`, `pocket`", "–"],
     ["`channelf`", "Saba Videoplay / Fairchild Channel F", "`videoplay` (Standard), `videoplay2`, `channelf`, `channelf2`", "–"],
+    ["`trs80`", "Tandy TRS-80 Model I, Model III", "`1` (Standard), `3`", "–"],
     ["`max80`", "Lobo MAX-80", "`max80`", "–"],
+    ["`bbc`", "Acorn BBC Micro, Master 128", "`b` (Standard), `bplus`, `bplus128`, `master`", "–"],
+    ["`ti99`", "Texas Instruments TI-99/4A", "–", "`ntsc` (Standard), `pal`"],
     ["`sega8`", "Sega SG-1000 / SC-3000 / Master System / Game Gear", "`sg1000` (Standard), `sg1000ii`, `sc3000`, `sc3000h`, `mark3`, `sms`, `sms2`, `gg`", "`ntsc` (Standard), `pal`"],
     ["`msx`", "MSX", "`msx1` (Standard), `msx2`", "ohne Angabe nach dem BIOS; `ntsc`, `pal`"],
     ["`kc85`", "Robotron KC85/2, /3, /4, /5", "`4` (Standard), `2`, `3`, `5`", "–"],
@@ -1437,6 +1518,7 @@ table(["Maschinen-ID", "Maschine", "Modelle (`--model`)", "Videoformate (`--vide
     ["`mac`", "Apple Macintosh", "`plus` (Standard), `128k`, `512k`, `se`", "–"],
     ["`archimedes`", "Acorn Archimedes", "`a310` (Standard), `a305`, `a440`, `a3000`", "–"],
     ["`imsai`", "IMSAI 8080", "`8080`", "–"],
+    ["`keypunch`", "Kartenlocher IBM 029", "`029`", "–"],
     ["`logophor16`", "Logophor 16", "`16`", "–"],
     ["`sim6502`", "6502-Referenzmaschine", "`default`", "–"],
 ], [0.14, 0.28, 0.34, 0.24])
@@ -1498,7 +1580,7 @@ table(["Option", "Bedeutung"], [
      "Pfade können ihn nicht verlassen)."],
     ["`--sd2iec-dir DIR`", "Die Karte des C64-SD2IEC (`--option sd2iec=on` oder "
      "`drive8=sd2iec`; Standard `.mimic/sd2iec` im Benutzerordner, beim Start angelegt)."],
-    ["`--sd PFAD`", "Ultimate 64: die SD-Karte, ein Image oder ein Ordner (erscheint als "
+    ["`--sd PFAD`", "Ultimate 64, MEGA65: die SD-Karte, ein Image oder ein Ordner (erscheint als "
      "FAT32-Laufwerk; Änderungen werden zurückgeschrieben)."],
     ["`--usb PFAD`", "Ultimate 64: ein USB-Stick, ebenso *(wiederholbar, bis zu drei)*."],
     ["`--uci-mount NAME=DIR`", "Ein Ordner des Rechners als UCI-Laufwerk `/NAME`, wie SD, "
@@ -1544,6 +1626,12 @@ table(["Option", "Bedeutung"], [
      "eingebauten Zimmers; ohne `--glass` und ohne `glass` im Profil mit Stärke 0.3. "
      "Unkomprimierte Kameraformate (YUYV, NV12, RGB); lässt sich die Kamera nicht öffnen, "
      "bleibt das eingebaute Zimmer."],
+    ["`--vector-color NAME`", "Vectrex: die Farbe der Linien, `phosphor` (die eigene der "
+     "Maschine), `white`, `yellow`, `amber`, `turquoise`, `light-blue`, `light-green`."],
+    ["`--afterglow WERT`", "Vectrex: `off`, `short` (6 ms), `medium` (25 ms), `long` "
+     "(60 ms) oder eine Zeit in ms."],
+    ["`--overlay DATEI|none`", "Ein Bild (PNG) vor dem Bildschirm; Standard: das der "
+     "Cartridge aus `~/.mimic/overlays/<maschine>/`."],
     ["`--deinterlace MODUS`", "Zeilensprungbilder (Amiga LACE): `weave` (Standard, beide "
      "Halbbilder verschränkt) oder `bob` (die Zeilen des aktuellen Halbbilds verdoppelt); "
      "Strg+I schaltet im Betrieb um."],
@@ -1630,6 +1718,9 @@ table(["Option", "Bedeutung"], [
      "beim IMSAI (Standard: der Hauptbildschirm)."],
     ["`--crt PROFIL[:N]`", "Schnappschuss durch ein Monitorprofil (siehe die Liste des Desktops) "
      "mit N Zeilen je Bildzeile (Standard 2), auf der CPU gerechnet."],
+    ["`--vector-color`, `--afterglow`", "Mit `--crt`: die Linien des Vectrex wie im Desktop."],
+    ["`--overlay DATEI|auto`", "Schnappschüsse mit einem Bild vor dem Bildschirm; `auto`: das "
+     "der Cartridge."],
     ["`--wav DATEI.wav`", "Den Ton des Laufs als 16-Bit-PCM mit 48 kHz schreiben."],
     ["`--load-state DATEI`", "Vor dem Lauf einen Savestate laden."],
     ["`--save-state DATEI`", "Nach dem Lauf einen Savestate schreiben."],
@@ -1768,6 +1859,9 @@ table(["Schlüssel", "Maschine", "Werte"], [
     ["`ram`", "ZX81", "`1k`, `2k`, `16k`"],
     ["`ram`, `baud`, `reader`, `uppercase`, `mpu`, `load`", "IMSAI",
      "`1k` … `64k`; `9600`; `card|console`; `off`; `a|b` (Monitor-ROM); `HEX`"],
+    ["`boot`", "MEGA65", "`direct` (Standard), `hyppo`: Start über den Hypervisor (`HICKUP.M65`)"],
+    ["`board`, `rtc`", "MEGA65", "`r1` … `r15` (Modellnummer, Standard `r3`); "
+     "`JJJJ-MM-TT[THH:MM[:SS]]` (Standard 2000-01-01) oder `host`"],
     ["`port1`, `port2`", "Vectrex", "`controller`, `lightpen`, `imager`; `eye`, "
      "`lines=fine|soft`"],
     ["`card`, `rtc`, `port0`, `port1`, `net`, `mac`", "Logophor 16", "`card=system` steckt die "

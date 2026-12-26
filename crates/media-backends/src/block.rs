@@ -1,13 +1,16 @@
 //! Block media for a machine's storage slots (the Ultimate 64 Elite II's
-//! SD card and USB sticks): an image file, or a host folder shown as a
-//! FAT32 volume ([`crate::fat_dir`]). The frontends' `--sd` and `--usb`.
+//! SD card and USB sticks, the MEGA65's SD card): an image file, or a host folder shown as a
+//! FAT32 volume ([`crate::fat_dir`]; for the MEGA65 with its system
+//! partition, [`crate::mega65_card`]). The frontends' `--sd` and `--usb`.
 
 use std::path::Path;
 
+use mimic_core::frame::VideoStandard;
 use mimic_core::media::{Media, MediaError, MediaKind, SlotId};
 use mimic_core::Machine;
 
 use crate::image::{CowOverlay, FileBackend};
+use crate::mega65_card::Mega65Card;
 
 /// Open `path` as a block medium: a folder becomes a FAT32 volume of its
 /// files (written back into the folder), a file an image behind a
@@ -50,11 +53,34 @@ pub fn insert(m: &mut dyn Machine, name: &str, path: &str) -> Result<(), String>
         .map_err(|e| format!("{path}: {e}"))
 }
 
+/// A folder as the MEGA65's card.
+fn insert_mega65(m: &mut dyn Machine, dir: &str) -> Result<(), String> {
+    let ntsc = m.framebuffer().signal.standard == VideoStandard::Ntsc;
+    let card = Mega65Card::open(Path::new(dir), ntsc).map_err(|e| format!("{dir}: {e}"))?;
+    let media = Media {
+        name: format!("{}/", dir.trim_end_matches(['/', '\\'])),
+        kind: MediaKind::Disk,
+        backend: Box::new(card),
+    };
+    let slot = slot_named(m, "sd card").ok_or("this machine has no slot 'sd card'")?;
+    m.media_slot(slot)
+        .ok_or("no slot 'sd card'")?
+        .insert(media)
+        .map_err(|e| format!("{dir}: {e}"))
+}
+
 /// The frontends' `--sd PATH` and `--usb PATH` (up to three, on the
-/// ports in order).
-pub fn insert_all(m: &mut dyn Machine, sd: Option<&str>, usb: &[String]) -> Result<(), String> {
-    if let Some(p) = sd {
-        insert(m, "sd card", p)?;
+/// ports in order) for the machine `id`.
+pub fn insert_all(
+    m: &mut dyn Machine,
+    id: &str,
+    sd: Option<&str>,
+    usb: &[String],
+) -> Result<(), String> {
+    match sd {
+        Some(p) if id == "mega65" && Path::new(p).is_dir() => insert_mega65(m, p)?,
+        Some(p) => insert(m, "sd card", p)?,
+        None => {}
     }
     if usb.len() > 3 {
         return Err(format!("{} USB media for 3 ports", usb.len()));

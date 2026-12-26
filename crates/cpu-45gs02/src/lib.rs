@@ -26,6 +26,10 @@
 //! An interrupt takes 7 cycles. The stack: with E set (after reset) SP's
 //! low byte wraps in the page SPH, with E clear SP is 16 bits.
 //!
+//! **Hypervisor mode** ([`Cpu45gs02::hyper`], switched by the machine): no
+//! interrupts are taken (an NMI stays pending), BRK's vector lies in the
+//! hypervisor's memory. The savestate leaves it to the machine.
+//!
 //! Decisions of this project where the documentation is silent (to be
 //! measured on a real MEGA65): decimal ADC/SBC give valid N and Z (as the
 //! CMOS parts); interrupts leave D alone; a long branch is relative to the
@@ -185,6 +189,9 @@ pub struct Cpu45gs02 {
     pub map: Map,
     /// MAP ran and no EOM yet: interrupts are held off.
     pub map_lock: bool,
+    /// Hypervisor mode (the machine enters and leaves it, and restores it
+    /// after loading a state).
+    pub hyper: bool,
     speed: Speed,
     /// Idle cycles left of the instruction running.
     wait: u32,
@@ -216,6 +223,7 @@ impl Cpu45gs02 {
             pc: 0,
             map: Map::default(),
             map_lock: false,
+            hyper: false,
             speed: Speed::default(),
             wait: 0,
             irq: false,
@@ -259,6 +267,24 @@ impl Cpu45gs02 {
         self.nmi = active;
     }
 
+    /// PC from the hypervisor's own vectors.
+    #[cold]
+    fn hyper_vector(&mut self, bus: &mut dyn Bus, vector: u16) {
+        let at = 0x0fff_81f0 | u32::from(vector & 0x0f);
+        let lo = bus.read(at, Size::Byte) as u8;
+        let hi = bus.read(at + 1, Size::Byte) as u8;
+        self.pc = u16::from_le_bytes([lo, hi]);
+    }
+
+    /// An NMI waits to be taken.
+    pub fn nmi_pending(&self) -> bool {
+        self.nmi_pending
+    }
+
+    pub fn set_nmi_pending(&mut self, on: bool) {
+        self.nmi_pending = on;
+    }
+
     /// The CPU is between instructions (the next tick starts one).
     pub fn at_boundary(&self) -> bool {
         self.wait == 0
@@ -295,12 +321,13 @@ impl Cpu45gs02 {
 
     /// The instruction or interrupt starting now; its cycle count.
     fn start(&mut self, bus: &mut dyn Bus) -> u32 {
-        if self.nmi_pending && !self.map_lock {
+        let held = self.map_lock || self.hyper;
+        if self.nmi_pending && !held {
             self.nmi_pending = false;
             self.interrupt(bus, 0xfffa, false);
             return 7;
         }
-        if self.irq && self.p & flag::I == 0 && !self.map_lock {
+        if self.irq && self.p & flag::I == 0 && !held {
             self.interrupt(bus, 0xfffe, false);
             return 7;
         }
@@ -315,6 +342,9 @@ impl Cpu45gs02 {
         let p = (self.p & !flag::B) | if brk { flag::B } else { 0 };
         self.push(bus, p);
         self.p |= flag::I;
+        if self.hyper {
+            return self.hyper_vector(bus, vector);
+        }
         let lo = self.rd(bus, vector);
         let hi = self.rd(bus, vector.wrapping_add(1));
         self.pc = u16::from_le_bytes([lo, hi]);

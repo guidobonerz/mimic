@@ -37,7 +37,7 @@ usage: mimic-headless [options]
                         hard disk images to SCSI); repeat for the next drives
                         (Amiga DF1: with --option drives=2); a drive refusing an
                         image passes it on to the next
-  --sd PATH             Ultimate 64 Elite II: the SD card, an image file or a
+  --sd PATH             Ultimate 64 Elite II, MEGA65: the SD card, an image or a
                         folder (shown as a FAT32 volume, changes written back)
   --usb PATH            Ultimate 64 Elite II: a USB stick, the same; repeat for
                         the hub's ports 2 and 3
@@ -609,7 +609,12 @@ fn run(mut args: Args) -> Result<ExitCode, String> {
             None => return Err(first_err.unwrap_or_else(|| format!("{path}: no free drive"))),
         }
     }
-    media_backends::block::insert_all(machine.as_mut(), args.sd.as_deref(), &args.usb)?;
+    media_backends::block::insert_all(
+        machine.as_mut(),
+        &args.machine,
+        args.sd.as_deref(),
+        &args.usb,
+    )?;
     if let Some(path) = &args.tape {
         let slot = slot_of(machine.as_ref(), MediaKind::Tape)
             .ok_or_else(|| format!("{} has no datasette", args.machine))?;

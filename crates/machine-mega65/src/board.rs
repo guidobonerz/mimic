@@ -10,7 +10,10 @@
 //! `$FFD3000` the I/O area in the C64, C65, Ethernet and MEGA65
 //! personality; `$FFD7100`–`$FFD717F` the clock chip and its NVRAM
 //! ([`crate::rtc`]); `$8000000`–`$87FFFFF` the attic RAM
-//! ([`crate::attic`]). Everything else reads 0.
+//! ([`crate::attic`]); `$FFD71DC`–`$FFD71EF` the R3 board's loudspeaker
+//! amplifier (kept as written, without effect); with the
+//! hypervisor `$FFF8000`–`$FFFBFFF` and the thumbnail `$FFD4000`
+//! ([`crate::hyppo`]). Everything else reads 0.
 //!
 //! **CPU addresses MAP leaves alone** (16 bits): the C64 port's LORAM,
 //! HIRAM, CHAREN as on the C64 (BASIC `$2A000` at `$A000`, KERNAL `$2E000`
@@ -33,6 +36,7 @@ use chips_cbm::sid::{Sid, SidModel};
 use mimic_core::audio::Decimator;
 
 use crate::attic::{self, Attic};
+use crate::hyppo::{self, Hyppo};
 use crate::keyboard::{self, Keyboard};
 use crate::rtc;
 use cpu_45gs02::{Speed, ADDR_MASK, UNMAPPED};
@@ -63,6 +67,8 @@ pub const ROM_END: usize = 0x4_0000;
 const COLOUR_BASE: u32 = 0x0ff8_0000;
 const CHARROM_BASE: u32 = 0x0ff7_e000;
 const IO_BASE: u32 = 0x0ffd_0000;
+/// The amplifier's registers behind the I2C bus.
+const AMP: std::ops::RangeInclusive<u32> = 0x0ffd_71dc..=0x0ffd_71ef;
 /// The sector buffers as normal programs see them (repeated 8 times).
 const SECTOR_BUFFER: u32 = 0x0ffd_6000;
 
@@ -131,6 +137,14 @@ pub struct Board {
     /// A trap was written: its number (0–63) and A (run by the machine
     /// after the instruction, [`crate::hyper`]).
     pub trap: Option<(u8, u8)>,
+    /// The hypervisor's memory and registers (`boot=hyppo`); saved by the
+    /// machine, like the amplifier's.
+    pub hyppo: Option<Box<Hyppo>>,
+    /// The CPU is in hypervisor mode (saved with `hyppo`).
+    pub hyper: bool,
+    pub amp: [u8; 20],
+    /// A DMA job is running (never at a savestate).
+    pub in_dma: bool,
 }
 
 impl Board {
@@ -175,6 +189,10 @@ impl Board {
             pending: false,
             traps: 0,
             trap: None,
+            hyppo: None,
+            hyper: false,
+            amp: [0; 20],
+            in_dma: false,
         };
         b.remap();
         b
@@ -190,10 +208,64 @@ impl Board {
         d
     }
 
+    /// The CPU is in hypervisor mode.
+    #[inline]
+    pub fn hyper(&self) -> bool {
+        self.hyper
+    }
+
+    /// The I/O personality at `$D000`.
+    pub fn personality(&self) -> Personality {
+        if self.hyper() {
+            Personality::Mega65
+        } else {
+            self.vic.personality
+        }
+    }
+
+    /// The buffer memory at `$FFD6000` (`$DE00`: offset `$E00`): in
+    /// hypervisor mode all 4 KB, else the 512 bytes BUFSEL shows.
+    #[inline(never)]
+    fn buffer_peek(&self, offset: u16) -> u8 {
+        match &self.hyppo {
+            Some(h) if self.hyper => match offset & 0x0fff {
+                o @ 0xe00.. => self.storage.sector_buffer(true)[usize::from(o - 0xe00)],
+                o @ 0xc00.. => self.storage.sector_buffer(false)[usize::from(o - 0xc00)],
+                o => h.buffer[usize::from(o)],
+            },
+            _ => self.storage.buffer_peek(offset),
+        }
+    }
+
+    #[inline(never)]
+    fn buffer_write(&mut self, offset: u16, v: u8) {
+        match &mut self.hyppo {
+            Some(h) if self.hyper => match offset & 0x0fff {
+                o @ 0xe00.. => self.storage.sector_buffer_mut(true)[usize::from(o - 0xe00)] = v,
+                o @ 0xc00.. => self.storage.sector_buffer_mut(false)[usize::from(o - 0xc00)] = v,
+                o => h.buffer[usize::from(o)] = v,
+            },
+            _ => self.storage.buffer_write(offset, v),
+        }
+    }
+
+    /// A hypervisor register (`$D640` + `n`) written in hypervisor mode.
+    #[inline(never)]
+    fn hyper_write(&mut self, n: usize, v: u8) {
+        if n == 0x3d {
+            self.rom_protect = v & 4 != 0;
+            self.force_fast = v & 0x10 != 0;
+        }
+        if let Some(h) = &mut self.hyppo {
+            h.write(n, v, self.in_dma);
+        }
+        self.pending = true;
+    }
+
     /// The CPU's speed as the registers select it.
     pub fn speed(&self) -> Speed {
         let r = &self.vic.regs;
-        if self.force_fast || (r[0x31] & 0x40 != 0 && r[0x54] & 0x40 != 0) {
+        if self.hyper() || self.force_fast || (r[0x31] & 0x40 != 0 && r[0x54] & 0x40 != 0) {
             Speed::Mhz40
         } else if r[0x31] & 0x40 != 0 {
             Speed::Mhz3_5
@@ -397,7 +469,7 @@ impl Board {
             0xc000..=0xcfff if d030 & 0x20 != 0 => Target::Rom(0x2_c000 + off - 0xc000),
             0xd000..=0xdfff if loram || hiram => {
                 if charen {
-                    Target::Io(self.vic.personality, a & 0x0fff)
+                    Target::Io(self.personality(), a & 0x0fff)
                 } else {
                     Target::Rom(0x2_d000 + off - 0xd000)
                 }
@@ -420,7 +492,7 @@ impl Board {
                 Target::Colour(a - COLOUR_BASE)
             }
             _ if (SECTOR_BUFFER..SECTOR_BUFFER + 0x1000).contains(&a) => {
-                Target::SectorBuf((a & 0x1ff) as u16)
+                Target::SectorBuf((a & 0xfff) as u16)
             }
             _ if (rtc::BASE..rtc::BASE + rtc::LEN).contains(&a) => {
                 Target::Rtc((a - rtc::BASE) as u8)
@@ -433,7 +505,68 @@ impl Board {
             _ if (attic::BASE..attic::BASE + attic::SIZE).contains(&a) => {
                 Target::Attic(a - attic::BASE)
             }
-            _ => Target::None,
+            _ => Self::decode_rare(a),
+        }
+    }
+
+    /// The hypervisor's memory, the thumbnail and the amplifier.
+    #[cold]
+    fn decode_rare(a: u32) -> Target {
+        let hyppo = hyppo::BASE..hyppo::BASE + hyppo::SIZE as u32;
+        let thumb = hyppo::THUMB..hyppo::THUMB + 0x1000;
+        if hyppo.contains(&a) || thumb.contains(&a) || AMP.contains(&a) {
+            Target::Rare(a)
+        } else {
+            Target::None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rare_peek(&self, a: u32) -> u8 {
+        match (&self.hyppo, a) {
+            (_, a) if AMP.contains(&a) => self.amp[(a - AMP.start()) as usize],
+            (Some(h), a) if a >= hyppo::BASE => h.mem[(a - hyppo::BASE) as usize],
+            (Some(h), a) => h.thumb[(a & 0xfff) as usize],
+            _ => 0,
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn rare_write(&mut self, a: u32, v: u8) {
+        if AMP.contains(&a) {
+            self.amp[(a - AMP.start()) as usize] = v;
+        } else if a >= hyppo::BASE && self.hyper {
+            if let Some(h) = &mut self.hyppo {
+                h.mem[(a - hyppo::BASE) as usize] = v;
+            }
+        }
+    }
+
+    /// `$FFD2640`, `$FFD2641` in hypervisor mode: the thumbnail, byte by
+    /// byte.
+    #[cold]
+    #[inline(never)]
+    fn thumb_read(&mut self, reg: u16) -> u8 {
+        let Some(h) = &mut self.hyppo else { return 0 };
+        let v = h.thumb[h.thumb_at];
+        h.thumb_at = if reg == 0x640 {
+            0
+        } else {
+            (h.thumb_at + 1) & 0xfff
+        };
+        v
+    }
+
+    /// A hypervisor register read in hypervisor mode.
+    #[cold]
+    #[inline(never)]
+    fn hyper_peek(&self, p: Personality, reg: u16) -> u8 {
+        match &self.hyppo {
+            Some(h) if p == Personality::Ethernet && reg == 0x641 => h.thumb[h.thumb_at],
+            Some(h) => h.read(usize::from(reg - 0x640), self.force_fast, self.rom_protect),
+            None => 0xff,
         }
     }
 
@@ -458,6 +591,8 @@ impl Board {
                 self.pending = true;
                 v
             }
+            // Only the debugger sees the hypervisor from outside.
+            Target::Rare(a) if a >= hyppo::BASE && !self.hyper => 0,
             t => self.peek_target(t),
         }
     }
@@ -495,7 +630,8 @@ impl Board {
             Target::Ram(a) | Target::Rom(a) => self.chip[a as usize],
             Target::Colour(a) => self.colour[a as usize],
             Target::CharRom(a) => self.charrom[a as usize],
-            Target::SectorBuf(i) => self.storage.buffer_peek(i),
+            Target::SectorBuf(i) => self.buffer_peek(i),
+            Target::Rare(a) => self.rare_peek(a),
             Target::Rtc(i) => self.rtc.peek(i),
             Target::Attic(a) => self.attic.peek(a),
             Target::Io(p, reg) => self.io_peek(p, reg),
@@ -516,7 +652,8 @@ impl Board {
             Target::Ram(a) => self.write_ram(a, v),
             Target::Colour(a) => self.write_colour(a as usize, v),
             Target::CharRom(a) => self.charrom[a as usize] = v,
-            Target::SectorBuf(i) => self.storage.buffer_write(i, v),
+            Target::SectorBuf(i) => self.buffer_write(i, v),
+            Target::Rare(a) => self.rare_write(a, v),
             Target::Rtc(i) => self.rtc.write(i, v),
             Target::Attic(a) => {
                 self.attic.write(a, v);
@@ -530,7 +667,7 @@ impl Board {
 
     fn write_ram(&mut self, a: u32, v: u8) {
         let a = a as usize;
-        if self.rom_protect && (ROM_START..ROM_END).contains(&a) {
+        if self.rom_protect && (ROM_START..ROM_END).contains(&a) && !self.hyper() {
             return;
         }
         self.chip[a] = v;
@@ -551,8 +688,9 @@ impl Board {
         let mega = matches!(p, Personality::Mega65 | Personality::Ethernet);
         match reg {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_peek(reg),
-            0x680..=0x693 if mega => self.storage.sd_peek(reg - 0x680),
-            0xe00..=0xfff if self.storage.mapped => self.storage.buffer_peek(reg),
+            0x680..=0x693 | 0x6a1 if mega => self.storage.sd_peek(reg - 0x680),
+            0x640..=0x67f if mega && self.hyper => self.hyper_peek(p, reg),
+            0xe00..=0xfff if self.storage.mapped => self.buffer_peek(reg),
             // The Display Address Translator: a byte of a bitplane.
             0x040..=0x047 if p != Personality::C64 => {
                 crate::render::ram(self, crate::render::dat_address(self, reg))
@@ -578,6 +716,7 @@ impl Board {
         match reg {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_read(reg),
             0x040..=0x047 if p != Personality::C64 => self.io_peek(p, reg),
+            0x640 | 0x641 if p == Personality::Ethernet && self.hyper => self.thumb_read(reg),
             0x000..=0x0ff => self.vic.read(p, reg & 0x7f),
             0x400..=0x4ff => self.sids[usize::from(reg >> 5 & 3)].read((reg & 0x1f) as u8),
             0xc00..=0xcff if !cram2k => {
@@ -597,8 +736,11 @@ impl Board {
         let mega = matches!(p, Personality::Mega65 | Personality::Ethernet);
         match reg {
             0x080..=0x08f if p != Personality::C64 => self.storage.fdc_write(reg, v),
-            0x680..=0x693 if mega => self.storage.sd_write(reg - 0x680, v),
-            0xe00..=0xfff if self.storage.mapped => self.storage.buffer_write(reg, v),
+            0x680..=0x693 | 0x6a1 if mega => {
+                let hyper = self.hyper();
+                self.storage.sd_write(reg - 0x680, v, hyper);
+            }
+            0xe00..=0xfff if self.storage.mapped => self.buffer_write(reg, v),
             0x040..=0x047 if p != Personality::C64 => {
                 self.write_ram(crate::render::dat_address(self, reg), v);
             }
@@ -626,7 +768,10 @@ impl Board {
                     });
                 }
             }
-            0x640..=0x67f if matches!(p, Personality::Mega65 | Personality::Ethernet) => {
+            0x640..=0x67f if mega && self.hyper() => {
+                self.hyper_write(usize::from(reg - 0x640), v);
+            }
+            0x640..=0x67f if mega => {
                 self.traps += 1;
                 self.trap = Some(((reg - 0x640) as u8, v));
                 self.pending = true;
@@ -768,7 +913,8 @@ enum Target {
     Rom(u32),
     Colour(u32),
     CharRom(u32),
-    /// The sector buffer BUFSEL shows.
+    /// The sector buffer BUFSEL shows (in hypervisor mode the whole buffer
+    /// memory).
     SectorBuf(u16),
     /// The clock chip and its NVRAM.
     Rtc(u8),
@@ -776,4 +922,6 @@ enum Target {
     None,
     /// Attic RAM, by its offset.
     Attic(u32),
+    /// The hypervisor's 16 KB, its thumbnail, the loudspeaker amplifier.
+    Rare(u32),
 }

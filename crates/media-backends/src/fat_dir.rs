@@ -143,6 +143,13 @@ const EOC: u32 = 0x0FFF_FFFF;
 pub const TRASH_DIR: &str = ".mimic-trash";
 /// Where a commit puts contents before moving them into place.
 pub const STAGE_DIR: &str = ".mimic-stage";
+
+/// A name in the folder that is ours, not shown in the volume.
+fn own_name(name: &str) -> bool {
+    [TRASH_DIR, STAGE_DIR, crate::mega65_card::FILE]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+}
 const LABEL: &[u8; 11] = b"MIMIC      ";
 const DOT: &[u8; 11] = b".          ";
 const DOTDOT: &[u8; 11] = b"..         ";
@@ -701,8 +708,7 @@ fn scan(
     let mut folded: BTreeMap<String, String> = BTreeMap::new();
     let mut taken = BTreeSet::new();
     for (name, path) in entries {
-        if at == 0 && (name.eq_ignore_ascii_case(TRASH_DIR) || name.eq_ignore_ascii_case(STAGE_DIR))
-        {
+        if at == 0 && own_name(&name) {
             continue;
         }
         let mut skip = |reason: String| {
@@ -1543,10 +1549,7 @@ impl FatDirBackend {
             }
             let mut names = BTreeSet::new();
             for (name, is_dir, first, size) in self.dir_entries(&runs)? {
-                if path.is_empty()
-                    && (name.eq_ignore_ascii_case(TRASH_DIR)
-                        || name.eq_ignore_ascii_case(STAGE_DIR))
-                {
+                if path.is_empty() && own_name(&name) {
                     continue;
                 }
                 let mut p = path.clone();

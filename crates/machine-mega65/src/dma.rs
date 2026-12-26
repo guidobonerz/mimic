@@ -251,7 +251,7 @@ impl End {
         let a = (self.pos >> 8) as u32;
         if self.io && a & 0xf000 == 0xd000 {
             // The I/O area in the personality now.
-            0x0ffd_0000 | (u32::from(b.vic.personality.index()) << 12) | (a & 0x0fff)
+            0x0ffd_0000 | (u32::from(b.personality().index()) << 12) | (a & 0x0fff)
         } else {
             a & ADDR_MASK
         }

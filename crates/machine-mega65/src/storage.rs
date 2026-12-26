@@ -32,17 +32,29 @@
 //! buffer (1) or the F011's (0) at `$DE00` (when mapped) and, repeated, at
 //! `$FFD6000`–`$FFD6FFF`.
 //!
+//! In hypervisor mode the board shows both at once ([`crate::hyppo`]).
+//!
+//! **Images on the card.** The hypervisor mounts a disk image by its first
+//! sector (`$D68C`–`$D68F` drive 0, `$D690`–`$D693` drive 1), `$D68B` (bits
+//! 0 use the image, 1 disk present, 2 writable, 6 MEGA disk; 3, 4, 5, 7 for
+//! drive 1) and `$D68A` (bits 6, 7 D64); D64 with MEGA disk is a D71.
+//! `$D6A1` bits 0 and 2 select the real drive (here the slot's disk) for
+//! drive 0 and 1. All but the "use the image" bits are the hypervisor's;
+//! a program may only switch to the real drive. A sector outside the image
+//! is its first one, as in the core. Direct start has both real drives,
+//! the hypervisor starts with drive 0 on the card.
+//!
+//! An SD card slot without a card stays busy (`$D680` bits 0, 1) after a
+//! reset. The flash commands find an empty flash (`$53`: `$FF`).
+//!
 //! Not yet: real floppy timing (seek, rotation, BUSY), raw flux and track
-//! DMA, write pre-compensation, MEGA disks (64 MB images), the hypervisor's
-//! disk image registers (`$D68B`–`$D693`, the image placed by Hyppo), the
-//! hypervisor's SD card file services (with the real hypervisor, milestone
-//! 8). The SD card's sectors live in its medium, not in savestates.
+//! DMA, write pre-compensation. The SD card's sectors live in its medium, not in savestates.
 //!
 //! Sources: the MEGA65 user guide, `appendix-45io27-registers.tex` (the
 //! F011, buffered sector operations, the 1581 layout, the SD controller
 //! and its command table); the C65 system specification, section 2.5
 //! (the F011 registers and commands); the `@IO` lines of `sdcardio.vhdl`
-//! ($D080–$D09F, $D680–$D69F).
+//! ($D080–$D09F, $D680–$D69F) and its image offsets, read for facts.
 
 use mimic_core::media::{DriveStatus, Media, MediaError, MediaKind, MediaSlot};
 use mimic_core::{StateError, StateReader, StateWriter};
@@ -156,6 +168,9 @@ impl MediaSlot for Drive {
     }
 }
 
+/// Frames without a write before the card is written back (2 s PAL).
+const QUIET_FRAMES: u32 = 100;
+
 /// The SD card slot: a raw image read and written by sector. A clone has
 /// no medium.
 #[derive(Default)]
@@ -164,6 +179,8 @@ pub struct SdCard {
     /// A sector access failed (beyond the image, a backend error).
     error: bool,
     active: bool,
+    /// Frames since the last write (for the host only, not state).
+    quiet: u32,
 }
 
 impl Clone for SdCard {
@@ -172,6 +189,7 @@ impl Clone for SdCard {
             media: None,
             error: self.error,
             active: self.active,
+            quiet: 0,
         }
     }
 }
@@ -194,7 +212,24 @@ impl SdCard {
         }
     }
 
+    /// Once a frame: a card written and quiet for [`QUIET_FRAMES`] goes back
+    /// to where it came from: always for a host folder (its name ends with
+    /// a slash), an image only with the hypervisor (`always`). In direct
+    /// start an image waits for the user's "save", like a disk.
+    fn frame(&mut self, always: bool) {
+        self.quiet = self.quiet.saturating_add(1);
+        if self.quiet == QUIET_FRAMES {
+            if let Some(m) = &mut self.media {
+                if m.backend.dirty() && (always || m.name.ends_with('/')) {
+                    // What fails stays dirty, for the next write or "save".
+                    let _ = m.backend.commit();
+                }
+            }
+        }
+    }
+
     fn write(&mut self, sector: u32, buf: &[u8; SECTOR]) -> bool {
+        self.quiet = 0;
         let n = self.sectors();
         match &mut self.media {
             Some(m) if u64::from(sector) < n => m
@@ -244,6 +279,18 @@ impl MediaSlot for SdCard {
     }
 }
 
+/// A disk image on the SD card, mounted by the hypervisor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Image {
+    /// Its first sector.
+    start: u32,
+    enabled: bool,
+    present: bool,
+    writable: bool,
+    d64: bool,
+    mega: bool,
+}
+
 /// The media of the storage slots, taken out while a state loads.
 pub struct Slots(Option<Media>, Option<Media>, Option<Media>);
 
@@ -275,6 +322,13 @@ pub struct Storage {
     pub mapped: bool,
     /// `$D689`: bit 5 swap drives, bit 7 BUFSEL.
     pub d689: u8,
+    images: [Image; 2],
+    /// Drives 0 and 1 are the real ones (`$D6A1` bits 0, 2).
+    real: [bool; 2],
+    /// `$D6A1` bits 1 and 3 as written.
+    d6a1: u8,
+    /// The reset card's slot is empty: busy.
+    no_card: bool,
 }
 
 impl std::fmt::Debug for Storage {
@@ -310,6 +364,10 @@ impl Default for Storage {
             fill_value: 0,
             mapped: false,
             d689: 0,
+            images: [Image::default(); 2],
+            real: [true; 2],
+            d6a1: 0,
+            no_card: false,
         }
     }
 }
@@ -336,6 +394,53 @@ impl Storage {
         (ds < 2).then(|| ds ^ usize::from(self.d689 >> 5 & 1))
     }
 
+    /// Power-on with the hypervisor: drive 0 on the card.
+    pub fn start_with_hypervisor(&mut self) {
+        self.real = [false, true];
+    }
+
+    /// The card image the control register selects (`None`: a real drive,
+    /// or 2–7).
+    fn image(&self) -> Option<Image> {
+        let ds = usize::from(self.fdc[0] & 7);
+        (ds < 2 && !self.real[ds]).then(|| self.images[ds])
+    }
+
+    /// The selected drive holds a disk, and it is write protected.
+    fn medium(&self) -> (bool, bool) {
+        match self.image() {
+            Some(i) => (i.present, !i.writable),
+            None => self
+                .selected()
+                .and_then(|i| self.drives[i].disk.as_ref())
+                .map_or((false, false), |d| (true, d.protected)),
+        }
+    }
+
+    /// The card's sector of the sector the registers name in `image`.
+    fn image_sector(&self, image: Image) -> u32 {
+        let track = u32::from(self.fdc[4]);
+        let back = if self.fdc[6] == 0 { 0 } else { 10 };
+        let sector = (u32::from(self.fdc[5]) + back).wrapping_sub(1) & 0xff;
+        let offset = match (image.mega, image.d64) {
+            (true, false) if track < 84 && sector <= 63 => track * 128 + sector,
+            (true, false) => 0,
+            (false, false) if track < 80 && sector <= 20 => track * 20 + sector,
+            (false, false) => 0,
+            // D64 (683 blocks) and D71 as they lie in D81 geometry.
+            (mega, true) => {
+                let blocks = if mega { 683 } else { 342 };
+                let at = track * 20 + sector;
+                if sector <= 20 && at < blocks {
+                    at
+                } else {
+                    0
+                }
+            }
+        };
+        image.start.wrapping_add(offset)
+    }
+
     fn eq(&self) -> bool {
         self.cpu_ptr == self.disk_ptr
     }
@@ -343,20 +448,19 @@ impl Storage {
     /// F011 register `reg` (0–15) without side effects.
     pub fn fdc_peek(&self, reg: u16) -> u8 {
         let drive = self.selected().map(|i| &self.drives[i]);
-        let disk = drive.and_then(|d| d.disk.as_ref());
         match reg & 15 {
             2 => {
                 u8::from(self.drq) << 6
                     | u8::from(self.eq()) << 5
                     | u8::from(self.rnf) << 4
-                    | u8::from(disk.is_some_and(|d| d.protected)) << 1
+                    | u8::from(self.medium().1) << 1
                     | u8::from(drive.is_some_and(|d| d.head == 0))
             }
             3 => {
                 u8::from(self.rdreq) << 7
                     | u8::from(self.wtreq) << 6
                     | u8::from(self.rdreq) << 5
-                    | u8::from(disk.is_some()) << 3
+                    | u8::from(self.medium().0) << 3
                     | u8::from(drive.is_some_and(|d| d.changed))
             }
             7 => self.fdc_buf[self.buf_index(self.cpu_ptr)],
@@ -423,8 +527,16 @@ impl Storage {
             0x10 => self.drives[i].head = self.drives[i].head.saturating_sub(1),
             0x18 => self.drives[i].head = (self.drives[i].head + 1).min(84),
             0x14 | 0x20 => {}
-            0x40 | 0x44 | 0x46 | 0x60 => self.read_sector(i),
-            0x80 | 0x84 | 0xa0 => self.write_sector(i),
+            0x40 | 0x44 | 0x46 | 0x60 => match self.image() {
+                Some(image) => self.read_image(i, image),
+                None => self.read_sector(i),
+            },
+            0x80 | 0x84 => match self.image() {
+                Some(image) => self.write_image(i, image),
+                None => self.write_sector(i),
+            },
+            // Formatting an image is ignored.
+            0xa0 if self.image().is_none() => self.write_sector(i),
             _ => {}
         }
     }
@@ -480,12 +592,43 @@ impl Storage {
         self.drq = true;
     }
 
+    fn read_image(&mut self, i: usize, image: Image) {
+        let mut buf = [0; SECTOR];
+        let ok = image.present && image.enabled && self.sd.read(self.image_sector(image), &mut buf);
+        self.drives[i].head = self.fdc[4];
+        self.rnf = !ok;
+        self.rdreq = ok;
+        self.wtreq = false;
+        if ok {
+            // The transfer starts at the buffer's beginning.
+            self.fdc_buf = buf;
+            self.disk_ptr = 0;
+            self.drq = true;
+        }
+    }
+
+    fn write_image(&mut self, i: usize, image: Image) {
+        let ok = image.present && image.enabled && image.writable && {
+            let buf = self.fdc_buf;
+            self.sd.write(self.image_sector(image), &buf)
+        };
+        self.drives[i].head = self.fdc[4];
+        self.rnf = !ok;
+        self.wtreq = ok;
+        self.rdreq = false;
+        self.cpu_ptr = 0;
+        self.disk_ptr = 0;
+        self.drq = ok;
+    }
+
     /// SD controller register `reg` (0–`$F` of `$D680`) without side
     /// effects.
     pub fn sd_peek(&self, reg: u16) -> u8 {
-        match reg & 0x1f {
+        let [i0, i1] = self.images;
+        match reg & 0x3f {
             0x00 => {
-                u8::from(self.sd_reset) << 2
+                (u8::from(self.no_card) * 3)
+                    | u8::from(self.sd_reset) << 2
                     | u8::from(self.mapped) << 3
                     | u8::from(self.sdhc) << 4
                     | u8::from(self.sd.error) << 6
@@ -499,12 +642,33 @@ impl Storage {
                     | (self.disk_ptr >> 8) as u8 & 1
                     | u8::from(self.drq && self.eq()) << 1
             }
+            0x0a => u8::from(i0.d64) << 6 | u8::from(i1.d64) << 7,
+            0x0b => [
+                i0.enabled,
+                i0.present,
+                i0.writable,
+                i1.enabled,
+                i1.present,
+                i1.writable,
+                i0.mega,
+                i1.mega,
+            ]
+            .iter()
+            .enumerate()
+            .fold(0, |v, (bit, &on)| v | u8::from(on) << bit),
+            r @ 0x0c..=0x13 => {
+                let r = usize::from(r - 0x0c);
+                self.images[r / 4].start.to_le_bytes()[r % 4]
+            }
+            0x21 => self.d6a1 | u8::from(self.real[0]) | u8::from(self.real[1]) << 2,
             _ => 0,
         }
     }
 
-    pub fn sd_write(&mut self, reg: u16, v: u8) {
-        match reg & 0x1f {
+    /// Register `reg` written; `hyper`: in hypervisor mode.
+    pub fn sd_write(&mut self, reg: u16, v: u8, hyper: bool) {
+        let bit = |n: u8| v >> n & 1 != 0;
+        match reg & 0x3f {
             0x00 => self.sd_command(v),
             r @ 0x01..=0x04 => {
                 let shift = 8 * u32::from(r - 1);
@@ -512,6 +676,38 @@ impl Storage {
             }
             0x06 => self.fill_value = v,
             0x09 => self.d689 = v & 0xa0,
+            0x0a if hyper => (self.images[0].d64, self.images[1].d64) = (bit(6), bit(7)),
+            0x0b => {
+                for (i, image) in self.images.iter_mut().enumerate() {
+                    let at = 3 * i as u8;
+                    image.enabled = bit(at);
+                    if hyper {
+                        image.present = bit(at + 1);
+                        image.writable = bit(at + 2);
+                        image.mega = bit(6 + i as u8);
+                        // The hypervisor changes disks this way.
+                        self.drives[i].changed = true;
+                    }
+                }
+            }
+            r @ 0x0c..=0x13 if hyper => {
+                let r = usize::from(r - 0x0c);
+                let start = &mut self.images[r / 4].start;
+                let mut b = start.to_le_bytes();
+                b[r % 4] = v;
+                *start = u32::from_le_bytes(b);
+            }
+            0x21 => {
+                self.d6a1 = v & 0x0a;
+                for (real, on) in self.real.iter_mut().zip([bit(0), bit(2)]) {
+                    if on || hyper {
+                        *real = on;
+                    }
+                }
+                for d in &mut self.drives {
+                    d.changed = true;
+                }
+            }
             _ => {}
         }
     }
@@ -519,8 +715,14 @@ impl Storage {
     fn sd_command(&mut self, c: u8) {
         let gate = std::mem::take(&mut self.gate);
         match c {
-            0x00 | 0x10 => self.sd_reset = true,
-            0x01 | 0x11 => self.sd_reset = false,
+            0x00 | 0x10 => {
+                self.sd_reset = true;
+                self.no_card = false;
+            }
+            0x01 | 0x11 => {
+                self.sd_reset = false;
+                self.no_card = self.slot1 || !self.sd_inserted();
+            }
             0x02 if !self.slot1 && !self.sd_reset => {
                 let mut buf = [0; SECTOR];
                 self.sd.error = !self.sd.read(self.sd_addr, &mut buf);
@@ -550,6 +752,7 @@ impl Storage {
             0x44 | 0x45 => self.sd.error = false,
             0x4d => self.gate = 2,
             0x57 => self.gate = 1,
+            0x53 => self.sd_buf = [0xff; SECTOR],
             0x81 => self.mapped = true,
             0x82 => self.mapped = false,
             0x83 => self.fill = true,
@@ -583,13 +786,68 @@ impl Storage {
         }
     }
 
+    /// The SD card's (`sd`) or the F011's sector buffer.
+    pub fn sector_buffer(&self, sd: bool) -> &[u8; SECTOR] {
+        if sd {
+            &self.sd_buf
+        } else {
+            &self.fdc_buf
+        }
+    }
+
+    pub fn sector_buffer_mut(&mut self, sd: bool) -> &mut [u8; SECTOR] {
+        if sd {
+            &mut self.sd_buf
+        } else {
+            &mut self.fdc_buf
+        }
+    }
+
     /// Mark the drive the controller works on (for status displays).
-    pub fn update_activity(&mut self) {
+    pub fn update_activity(&mut self, hypervisor: bool) {
+        self.sd.frame(hypervisor);
         let sel = self.selected();
         let motor = self.fdc[0] & 0x20 != 0;
         for (i, d) in self.drives.iter_mut().enumerate() {
             d.active = motor && sel == Some(i);
         }
+    }
+
+    /// The image registers (state version 7).
+    pub fn save_images(&self, w: &mut StateWriter) {
+        for i in &self.images {
+            w.u32(i.start);
+            for v in [i.enabled, i.present, i.writable, i.d64, i.mega] {
+                w.bool(v);
+            }
+        }
+        for v in [self.real[0], self.real[1], self.no_card] {
+            w.bool(v);
+        }
+        w.u8(self.d6a1);
+    }
+
+    pub fn load_images(&mut self, r: &mut StateReader<'_>) -> Result<(), StateError> {
+        for i in &mut self.images {
+            i.start = r.u32()?;
+            i.enabled = r.bool()?;
+            i.present = r.bool()?;
+            i.writable = r.bool()?;
+            i.d64 = r.bool()?;
+            i.mega = r.bool()?;
+        }
+        self.real = [r.bool()?, r.bool()?];
+        self.no_card = r.bool()?;
+        self.d6a1 = r.u8()? & 0x0a;
+        Ok(())
+    }
+
+    /// States before version 7 know direct start only.
+    pub fn without_images(&mut self) {
+        self.images = [Image::default(); 2];
+        self.real = [true; 2];
+        self.no_card = false;
+        self.d6a1 = 0;
     }
 
     pub fn save(&self, w: &mut StateWriter) {

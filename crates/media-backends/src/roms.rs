@@ -469,6 +469,8 @@ pub fn specs(machine: &str) -> &'static [RomSpec] {
             &["mega65", "openroms", "open-roms", "920"],
             0x2_0000,
         ),
+        // The hypervisor (option boot=hyppo).
+        optional("mega65-hickup", &["hickup", "hyppo"], 0x4000),
         DOS1541,
         DOS1571,
         DOS1581,

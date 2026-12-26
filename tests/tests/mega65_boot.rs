@@ -768,3 +768,161 @@ fn official_session() {
         snapshot(m, &format!("{tag}-{i}.png"));
     }
 }
+
+/// A folder as the SD card for the real hypervisor, removed at the end.
+struct Card(std::path::PathBuf);
+
+impl Card {
+    /// With the official ROM as `MEGA65.ROM`, the freezer, and two D81
+    /// images; the start's `MEGA65.D81` and `OTHER.D81`.
+    fn new(name: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("mimic-hyppo-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        let roms = media_backends::roms::env_dir().unwrap().join("mega65");
+        let put = |to: &str, data: Vec<u8>| std::fs::write(p.join(to), data).unwrap();
+        put(
+            "MEGA65.ROM",
+            std::fs::read(roms.join("official-920413.rom")).expect("the official ROM"),
+        );
+        if let Ok(f) = std::fs::read(roms.join("FREEZER.M65")) {
+            put("FREEZER.M65", f);
+        }
+        let d81 = |n: &[u8]| media::d64::D64::blank_d81(n, *b"65").to_bytes();
+        put("MEGA65.D81", d81(b"FIRST"));
+        put("OTHER.D81", d81(b"SECOND"));
+        Self(p)
+    }
+
+    /// The machine started by Hyppo from this card, at BASIC's READY.
+    fn boot(&self) -> Box<dyn Machine> {
+        // The built-in ROM is the Open ROMs' (as the FPGA has it): the
+        // official one can only come from the card.
+        let dir = media_backends::roms::env_dir().expect("no ROM folder");
+        let config = MachineConfig {
+            roms: media_backends::roms::load(&dir, "mega65").expect("ROMs"),
+            options: [("boot".to_string(), "hyppo".to_string())].into(),
+            ..MachineConfig::default()
+        };
+        let mut m = mimic_machines::registry()
+            .create("mega65", &config)
+            .unwrap();
+        let path = self.0.to_string_lossy();
+        media_backends::block::insert_all(m.as_mut(), "mega65", Some(&path), &[]).unwrap();
+        assert!(
+            run_until(m.as_mut(), "BASIC 65 V920413", 600),
+            "{}",
+            screen(m.as_mut())
+        );
+        run(m.as_mut(), 30);
+        m
+    }
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Hyppo starts the machine from the card: the ROM, `MEGA65.D81` in drive
+/// 8, a file saved to it, another image mounted by BASIC's MOUNT (Hyppo's
+/// file services), and all of it back in the folder.
+#[test]
+#[ignore = "needs HICKUP.M65 and the official MEGA65 ROM"]
+fn hyppo_boots_from_a_folder_and_mounts_its_images() {
+    let card = Card::new("boot");
+    let mut m = card.boot();
+    let m = m.as_mut();
+    snapshot(m, "mega65-hyppo.png");
+    let pal = m.framebuffer().height == 576;
+    assert!(pal, "the configuration sector's video standard");
+    enter(m, "10 PRINT 5/2\nDSAVE \"T\"\nSCNCLR\nDIR\n", 60);
+    let t = screen(m);
+    assert!(t.contains("FIRST") && t.contains("\"T\" "), "{t}");
+    enter(m, "SCNCLR\nMOUNT \"OTHER.D81\"\nDIR\n", 60);
+    let t = screen(m);
+    assert!(t.contains("SECOND") && !t.contains("\"T\" "), "{t}");
+    // A state taken now goes on the same way.
+    let state = m.save_state();
+    enter(m, "PRINT 6*7\n", 10);
+    let after = m.save_state();
+    m.load_state(&state).unwrap();
+    enter(m, "PRINT 6*7\n", 10);
+    assert!(m.save_state() == after, "deterministic after loading");
+    // The machine writes a quiet card back by itself.
+    run(m, 130);
+    let d = std::fs::read(card.0.join("MEGA65.D81")).unwrap();
+    // The first directory entry's name (track 40, sector 3).
+    assert_eq!(d[0x61b05..0x61b07], [b'T', 0xa0]);
+}
+
+/// RESTORE held for half a second: Hyppo saves the machine to the card's
+/// system partition and starts the freezer.
+#[test]
+#[ignore = "needs HICKUP.M65, FREEZER.M65 and the official MEGA65 ROM"]
+fn restore_held_starts_the_freezer() {
+    let card = Card::new("freeze");
+    let mut m = card.boot();
+    let m = m.as_mut();
+    enter(m, "SCNCLR\nPRINT 6*7\n", 10);
+    press(m, 72, 25);
+    assert!(run_until_wide(m, "PAUSED STATE", 700), "{}", wide(m));
+    run(m, 50);
+    snapshot(m, "mega65-freezer.png");
+    let t = wide(m);
+    assert!(t.contains("IMAGE:D81"), "{t}");
+    // F3 goes on where BASIC was, twice.
+    press(m, 5, 5);
+    run(m, 200);
+    assert!(screen(m).contains(" 42 "), "{}", screen(m));
+    enter(m, "PRINT 5*5\n", 10);
+    let t = screen(m);
+    assert!(t.contains(" 42 ") && t.contains(" 25 "), "{t}");
+    // Tapped, RESTORE does not freeze.
+    press(m, 72, 3);
+    run(m, 60);
+    assert!(screen(m).contains(" 25 "), "{}", screen(m));
+    // The state is in the card's slot 0 with the picture's thumbnail: a
+    // sector of the screen's blue (and the 8 columns beyond the 720 pixels).
+    // The machine writes a quiet card back by itself.
+    run(m, 130);
+    let file = std::fs::read(card.0.join(media_backends::mega65_card::FILE)).unwrap();
+    assert!(file.len() > 900 * 512, "{} bytes", file.len());
+    assert!(file.chunks(512).any(
+        |s| s.iter().all(|b| [0, 3].contains(b)) && s.iter().filter(|b| **b == 3).count() > 400
+    ));
+}
+
+/// The freezer's screen: two bytes a character, read as one without the
+/// zero bytes between, and without the spaces it spreads titles with.
+fn wide(m: &mut dyn Machine) -> String {
+    let t: String = screen(m).chars().filter(|c| !"\n@".contains(*c)).collect();
+    t.replace("  ", "\u{1}")
+        .replace(' ', "")
+        .replace('\u{1}', " ")
+}
+
+fn run_until_wide(m: &mut dyn Machine, text: &str, limit: u32) -> bool {
+    for _ in 0..limit.div_ceil(10) {
+        if wide(m).contains(text) {
+            return true;
+        }
+        run(m, 10);
+    }
+    false
+}
+
+/// Hold a key for `frames`.
+fn press(m: &mut dyn Machine, key: u16, frames: u32) {
+    for down in [true, false] {
+        m.input(TimedInput {
+            at: m.now(),
+            target: InputTarget::Keyboard,
+            event: InputEvent::Key {
+                machine_key: MachineKey(key),
+                down,
+            },
+        });
+        run(m, if down { frames } else { 1 });
+    }
+}

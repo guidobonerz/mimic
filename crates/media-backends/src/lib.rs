@@ -29,6 +29,8 @@ pub mod host_fs;
 pub mod host_print;
 pub mod image;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod mega65_card;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 #[cfg(feature = "opencbm")]
 pub mod opencbm;

@@ -5,10 +5,13 @@
 //! VIC-IV with its C64, C65 and MEGA65 I/O personalities, two CIAs
 //! (`chips-cbm`), four SIDs ([`board`]).
 //!
-//! **Start.** Direct (the user's choice for now): the ROM file goes to
+//! **Start.** Direct (the user's choice as the default): the ROM file goes to
 //! `$20000` and the CPU resets as the hypervisor leaves it, C64 banking
 //! with the C64 KERNAL's vector at `$2FFFC`, the C64 I/O personality, full
-//! speed. The real hypervisor (Hyppo) comes in a later milestone.
+//! speed. With `boot=hyppo` the real hypervisor (Hyppo, role
+//! "mega65-hickup", 16 KB) starts the machine from the SD card, as on the
+//! hardware ([`hyppo`]); the ROM file is then what the FPGA's memory holds
+//! at power-on, used without a card.
 //!
 //! **Timing.** The master clock is the 40.5 MHz of the CPU's full speed.
 //! A PAL frame is 312 raster lines of 2596 master clocks (49.997 Hz), an
@@ -19,7 +22,7 @@
 //! switch with `$D06F` bit 7, and the next frame has the new size
 //! ([`vic::Timing`]).
 //!
-//! Options: `roms`: "stub" ([`stub`]); `board`: "r1" to "r15", the model ID
+//! Options: `roms`: "stub" ([`stub`]); `boot`: "direct" or "hyppo"; `board`: "r1" to "r15", the model ID
 //! at `$D629` (default "r3", the MEGA65 R3); `rtc`: the clock's start,
 //! `YYYY-MM-DD[THH:MM[:SS]]` or "host" ([`rtc`]); `port1`, `port2`: the control
 //! ports' devices as on the C64 ("joystick", "paddles", "mouse1351", the
@@ -44,6 +47,7 @@ pub mod board;
 pub mod dma;
 mod gfx;
 pub mod hyper;
+pub mod hyppo;
 pub mod keyboard;
 pub mod keytable;
 pub mod render;
@@ -182,6 +186,8 @@ pub struct Mega65 {
     pub board: Board,
     rom: Vec<u8>,
     model_id: u8,
+    /// Hyppo's 16 KB (`boot=hyppo`).
+    hickup: Option<Vec<u8>>,
     /// Control ports 1 and 2.
     ports: [Option<Box<dyn PortDevice>>; 2],
     /// Drive 8 on the serial bus (`--option drive8`).
@@ -251,6 +257,7 @@ impl Mega65 {
         for (k, v) in &config.options {
             match k.as_str() {
                 "roms" if v == "stub" => {}
+                "boot" if matches!(v.as_str(), "direct" | "hyppo") => {}
                 "port1" | "port2" | "drive8" | "printer" | "printermodel" => {}
                 "rtc" if v == "host" => rtc_host = true,
                 "rtc" => {
@@ -282,11 +289,28 @@ impl Mega65 {
         )?;
         let start_ntsc = config.video_format == Some(VideoStandard::Ntsc);
         let rom = load_rom(config)?;
+        let hickup = if option("boot") == Some("hyppo") {
+            let h = config
+                .roms
+                .get("mega65-hickup")
+                .ok_or_else(|| ConfigError::MissingRom("mega65-hickup".into()))?;
+            if h.len() != hyppo::SIZE {
+                return Err(ConfigError::Invalid(format!(
+                    "mega65-hickup: {} bytes, expected {}",
+                    h.len(),
+                    hyppo::SIZE
+                )));
+            }
+            Some(h.clone())
+        } else {
+            None
+        };
         let mut m = Self {
             cpu: Cpu45gs02::new(),
             board: Board::new(&rom),
             rom,
             model_id,
+            hickup,
             ports: [port1, port2],
             drive,
             printer: CbmPrinter::from_config(config),
@@ -320,6 +344,13 @@ impl Mega65 {
         let rtc = std::mem::take(&mut self.board.rtc);
         self.board = Board::new(&self.rom);
         self.board.rtc = rtc;
+        if let Some(h) = &self.hickup {
+            let (at, menu) = hyppo::FLASH_MENU;
+            self.board.chip[at..at + menu.len()].copy_from_slice(&menu);
+            self.board.rom_protect = false;
+            self.board.hyppo = Some(Box::new(hyppo::Hyppo::new(h)));
+            self.board.storage.start_with_hypervisor();
+        }
         self.board.model_id = self.model_id;
         self.board.vic = vic::Vic::new(self.start_ntsc);
         self.set_timing(self.start_ntsc);
@@ -351,6 +382,9 @@ impl Mega65 {
     }
 
     fn reset_cpu(&mut self) {
+        if self.board.hyppo.is_some() {
+            return self.reset_into_hypervisor();
+        }
         let speed = self.board.speed();
         self.cpu.set_speed(speed);
         let mut bus = M65Bus {
@@ -397,6 +431,50 @@ impl Mega65 {
         }
     }
 
+    /// The end of a raster line; whether the field ended too. Kept out of
+    /// [`Self::master`], which must stay small to be inlined.
+    #[inline(never)]
+    fn end_line(&mut self) -> bool {
+        let mut field = false;
+        self.line_clock = 0;
+        self.render_raster(self.raster);
+        if self.ports.iter().any(Option::is_some) {
+            self.poll_ports();
+        }
+        let line_clocks = self.timing.line_clocks;
+        let last = self.raster + 1 == self.timing.lines;
+        if let Some(h) = &mut self.board.hyppo {
+            if h.restore_line(line_clocks, last) {
+                self.cpu.set_nmi_pending(true);
+            }
+            h.nmi = self.cpu.nmi_pending();
+            self.board.pending |= h.request.is_some();
+        }
+        self.raster += 1;
+        if self.raster == self.timing.lines {
+            self.raster = 0;
+            self.fields += 1;
+            if let Some(h) = self.board.hyppo.as_mut().filter(|_| !self.board.hyper) {
+                h.picture(&self.fb, WIDTH as usize, self.timing.ntsc);
+            }
+            if let Some(p) = &mut self.printer {
+                p.printer.frame();
+            }
+            self.board
+                .frame_end(self.timing.lines * self.timing.line_clocks);
+            self.board.cia1.tod_tick();
+            self.board.cia2.tod_tick();
+            let hypervisor = self.board.hyppo.is_some();
+            self.board.storage.update_activity(hypervisor);
+            field = true;
+            if self.board.vic.ntsc() != self.timing.ntsc {
+                self.set_timing(self.board.vic.ntsc());
+            }
+        }
+        self.board.vic.line(self.raster as u16);
+        field
+    }
+
     /// One master clock. Returns (the CPU ticked, its result, a field
     /// ended).
     #[inline]
@@ -407,29 +485,7 @@ impl Mega65 {
         let mut field = false;
         self.line_clock += 1;
         if self.line_clock == self.timing.line_clocks {
-            self.line_clock = 0;
-            self.render_raster(self.raster);
-            if self.ports.iter().any(Option::is_some) {
-                self.poll_ports();
-            }
-            self.raster += 1;
-            if self.raster == self.timing.lines {
-                self.raster = 0;
-                self.fields += 1;
-                if let Some(p) = &mut self.printer {
-                    p.printer.frame();
-                }
-                self.board
-                    .frame_end(self.timing.lines * self.timing.line_clocks);
-                self.board.cia1.tod_tick();
-                self.board.cia2.tod_tick();
-                self.board.storage.update_activity();
-                field = true;
-                if self.board.vic.ntsc() != self.timing.ntsc {
-                    self.set_timing(self.board.vic.ntsc());
-                }
-            }
-            self.board.vic.line(self.raster as u16);
+            field = self.end_line();
         }
         let line_clocks = self.timing.line_clocks;
         self.phase_slow += self.timing.slow;
@@ -533,12 +589,19 @@ impl Mega65 {
 
     /// What the CPU's access started or waits for.
     #[cold]
+    #[inline(never)]
     fn after_access(&mut self) {
         self.board.pending = false;
         if let Some(trigger) = self.board.dma.take() {
             // The CPU has made its accesses; the job runs before it goes on.
             let map = self.cpu.map;
+            self.board.in_dma = true;
             self.stall += dma::run(&mut self.board, trigger, &map, &mut self.cpu.pc);
+            self.board.in_dma = false;
+        }
+        if self.board.hyppo.is_some() {
+            let trap = self.board.trap.take().map(|(t, _)| t);
+            self.hypervisor_mode(trap);
         }
         if let Some((trap, _)) = self.board.trap.take() {
             // The service is chosen by A, whichever register was written.
@@ -623,7 +686,13 @@ impl Mega65 {
     fn apply_input(&mut self, ev: TimedInput) {
         match (ev.target, ev.event) {
             (InputTarget::Keyboard, InputEvent::Key { machine_key, down }) => {
-                self.board.keyboard.key(machine_key.0, down);
+                match &mut self.board.hyppo {
+                    // Not the NMI line itself: see `hyppo`.
+                    Some(h) if machine_key.0 == keyboard::RESTORE => h.restore_down = down,
+                    _ => {
+                        self.board.keyboard.key(machine_key.0, down);
+                    }
+                }
             }
             (InputTarget::Panel, InputEvent::Control { id, value: 1 }) => match id.0 {
                 0 => self.reset(ResetKind::Hard),
@@ -689,8 +758,9 @@ impl Mega65 {
 const STATE_TAG: [u8; 4] = *b"M65S";
 /// 2: the clock chip. 3: the running video standard, the VIC-IV's own
 /// coordinates in the position registers. 4: the attic RAM. 5: audio
-/// DMA and the mixer. 6: CHRXSCL has its value.
-const STATE_VERSION: u16 = 6;
+/// DMA and the mixer. 6: CHRXSCL has its value. 7: the hypervisor, the disk
+/// images on the card, the amplifier.
+const STATE_VERSION: u16 = 7;
 
 impl Machine for Mega65 {
     fn run_frame(&mut self, dbg: &mut DebugHooks) -> StopReason {
@@ -1043,6 +1113,12 @@ impl Machine for Mega65 {
                     bits: 8,
                 },
                 ChipReg {
+                    name: "HYPERMODE",
+                    addr: None,
+                    value: u32::from(b.hyper()),
+                    bits: 1,
+                },
+                ChipReg {
                     name: "ROMPROT",
                     addr: None,
                     value: u32::from(b.rom_protect),
@@ -1232,6 +1308,13 @@ impl Machine for Mega65 {
             self.board.rtc.save(w);
             self.board.attic.save(w);
             self.board.audio_dma.save(w);
+            self.board.storage.save_images(w);
+            w.raw(&self.board.amp);
+            w.bool(self.board.hyppo.is_some());
+            if let Some(h) = &self.board.hyppo {
+                w.bool(self.board.hyper);
+                h.save(w);
+            }
         });
         self.cpu.save(&mut w);
         if let Some(d) = &self.drive {
@@ -1297,8 +1380,23 @@ impl Machine for Mega65 {
             // The saturation is on at power-on.
             board.devices[0x112] = 1;
         }
+        board.hyppo = None;
+        board.hyper = false;
+        if version >= 7 {
+            board.storage.load_images(&mut c)?;
+            c.raw_into(&mut board.amp)?;
+            if c.bool()? {
+                board.hyper = c.bool()?;
+                board.hyppo = Some(Box::new(hyppo::Hyppo::load(&mut c)?));
+            }
+        } else {
+            board.storage.without_images();
+            board.amp = [0; 20];
+        }
+        board.remap();
         let mut cpu = Cpu45gs02::new();
         cpu.load(&mut r)?;
+        cpu.hyper = board.hyper();
         if ntsc != self.timing.ntsc {
             if let Some(d) = &mut self.drive {
                 d.set_crystal_ppm(0, t.slow_hz);

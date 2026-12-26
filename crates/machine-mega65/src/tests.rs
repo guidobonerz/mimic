@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::vic::Personality;
+use cpu_45gs02::flag;
 
 const LINES: u32 = vic::PAL.lines;
 
@@ -2335,4 +2336,187 @@ fn a_printer_on_the_serial_bus_answers_atn() {
     m.board.cia2.write(0, 0x08);
     frames(&mut m, 1);
     assert!(!m.board.iec.data);
+}
+
+/// The machine with `code` as the hypervisor (from `$8000`; its reset trap
+/// at `$8100`), power-on done, no instruction run yet.
+fn with_hypervisor(code: &[(usize, &[u8])]) -> Mega65 {
+    let mut h = vec![0xea; hyppo::SIZE];
+    for (at, bytes) in code {
+        h[at - 0x8000..at - 0x8000 + bytes.len()].copy_from_slice(bytes);
+    }
+    let mut config = MachineConfig::default();
+    config.options.insert("roms".into(), "stub".into());
+    config.options.insert("boot".into(), "hyppo".into());
+    assert!(matches!(
+        Mega65::new(&config),
+        Err(ConfigError::MissingRom(_))
+    ));
+    config.roms.insert("mega65-hickup".into(), h);
+    Mega65::new(&config).unwrap()
+}
+
+fn cycles(m: &mut Mega65, n: u32) {
+    for _ in 0..n {
+        m.step_cycle();
+    }
+}
+
+const JMP_SELF: [u8; 3] = [0x4c, 0x00, 0x81];
+/// STA `$D67F`: back to the program.
+const LEAVE: [u8; 3] = [0x8d, 0x7f, 0xd6];
+
+#[test]
+fn power_on_enters_the_hypervisor_through_the_reset_trap() {
+    let mut m = with_hypervisor(&[(0x8100, &JMP_SELF)]);
+    assert!(m.cpu.hyper && m.board.hyper());
+    assert_eq!((m.cpu.pc, m.cpu.sp, m.cpu.b), (0x8100, 0xbeff, 0xbf));
+    assert_eq!(m.board.speed(), Speed::Mhz40);
+    let b = &mut m.board;
+    // I/O is the MEGA65's whatever $D02F says, the ROM can be written.
+    b.vic.personality = Personality::C64;
+    assert_eq!(b.peek(cpu(0xd67f)), b'H');
+    b.rom_protect = true;
+    b.write(0x2_1234, 0x5a);
+    assert_eq!(b.peek(0x2_1234), 0x5a);
+    // A write sets "upgraded", kept by a reset, not by power-on.
+    assert_eq!(b.peek(cpu(0xd67e)), 0x60);
+    b.write(cpu(0xd67e), 0);
+    m.reset(ResetKind::Soft);
+    assert_eq!(m.board.peek(cpu(0xd67e)), 0xe0);
+    assert_eq!(m.cpu.pc, 0x8100);
+    m.reset(ResetKind::Hard);
+    assert_eq!(m.board.peek(cpu(0xd67e)), 0x60);
+}
+
+/// Leave the reset trap for a program at `$2000`.
+fn program_under_hypervisor(trap: &[(usize, &[u8])], code: &[u8]) -> Mega65 {
+    let mut all = vec![(0x8100, &LEAVE[..])];
+    all.extend_from_slice(trap);
+    let mut m = with_hypervisor(&all);
+    let h = m.board.hyppo.as_mut().unwrap();
+    h.regs[0x08..0x0a].copy_from_slice(&[0x00, 0x20]);
+    h.regs[0x0a..0x10].fill(0);
+    h.regs[0x07] = flag::E | flag::I;
+    h.regs[0x05..0x07].copy_from_slice(&[0xff, 0x01]);
+    h.regs[0x10..0x13].copy_from_slice(&[0x3f, 0x35, 3]);
+    m.board.chip[0x2000..0x2000 + code.len()].copy_from_slice(code);
+    while m.cpu.hyper {
+        m.step_cycle();
+    }
+    m
+}
+
+#[test]
+fn a_trap_saves_the_cpu_and_returns_with_the_registers() {
+    // The trap: INC $D641 (the program's X), LDA #$77, return.
+    let mut m = program_under_hypervisor(
+        &[(0x8004, &[0xee, 0x41, 0xd6, 0xa9, 0x77, 0x8d, 0x7f, 0xd6])],
+        // LDA #$11, LDX #$22, LDY #$33, SED, STA $D641, CLV, JMP *
+        &[
+            0xa9, 0x11, 0xa2, 0x22, 0xa0, 0x33, 0xf8, 0x8d, 0x41, 0xd6, 0xb8, 0x4c, 0x0b, 0x20,
+        ],
+    );
+    while !m.cpu.hyper {
+        m.step_cycle();
+    }
+    let r = m.board.hyppo.as_ref().unwrap().regs;
+    assert_eq!(r[..5], [0x11, 0x22, 0x33, 0, 0]);
+    assert_eq!((r[0x05], r[0x06], r[0x08], r[0x09]), (0xff, 1, 0x0a, 0x20));
+    assert_ne!(r[0x07] & flag::D, 0);
+    assert_eq!(m.cpu.p & flag::D, 0);
+    assert_eq!(m.cpu.pc, 0x8004);
+    // Halfway through, a savestate goes on alike.
+    let mut n = with_hypervisor(&[]);
+    n.load_state(&m.save_state()).unwrap();
+    assert!(n.cpu.hyper);
+    for m in [&mut m, &mut n] {
+        cycles(m, 200);
+        assert!(!m.cpu.hyper);
+        assert_eq!((m.cpu.a, m.cpu.x, m.cpu.y), (0x11, 0x23, 0x33));
+        assert_ne!(m.cpu.p & flag::D, 0);
+        assert_eq!(m.board.port_data, 0x35);
+        // The program does not see the hypervisor's memory; peek does.
+        assert_eq!(m.board.read(hyppo::BASE + 4), 0);
+        assert_eq!(m.board.peek(hyppo::BASE + 4), 0xee);
+        m.board.write(hyppo::BASE + 4, 0);
+        assert_eq!(m.board.peek(hyppo::BASE + 4), 0xee);
+    }
+    assert_eq!(m.save_state(), n.save_state());
+}
+
+#[test]
+fn an_nmi_waits_for_the_hypervisors_return() {
+    let mut m = with_hypervisor(&[(0x8100, &JMP_SELF)]);
+    m.cpu.set_nmi_pending(true);
+    cycles(&mut m, 3000);
+    assert!((0x8100..0x8103).contains(&m.cpu.pc));
+    assert_eq!(m.board.peek(cpu(0xd67d)) & 0x80, 0x80);
+    // Written 0, it is gone.
+    m.board.write(cpu(0xd67d), 0x14);
+    assert_eq!(m.board.peek(cpu(0xd67d)), 0x14);
+    cycles(&mut m, 1);
+    assert!(!m.cpu.nmi_pending() && m.board.rom_protect && m.board.force_fast);
+}
+
+#[test]
+fn restore_is_an_nmi_when_tapped_and_the_freezer_when_held() {
+    let jmp: [u8; 3] = [0x4c, 0x00, 0x20];
+    for (held, trapped) in [(3, false), (25, true), (200, false)] {
+        let mut m = program_under_hypervisor(&[(0x8108, &[0x4c, 0x08, 0x81])], &jmp);
+        // The trap for RESTORE stays where it is; an NMI goes to $3000.
+        m.board.port_data = 0x34;
+        m.board.remap();
+        m.board.chip[0xfffa..0xfffc].copy_from_slice(&[0x00, 0x30]);
+        m.board.chip[0x3000..0x3003].copy_from_slice(&[0x4c, 0x00, 0x30]);
+        key(&mut m, keyboard::RESTORE, true);
+        frames(&mut m, held);
+        assert!((0x2000..0x2003).contains(&m.cpu.pc), "nothing while down");
+        key(&mut m, keyboard::RESTORE, false);
+        frames(&mut m, 2);
+        assert_eq!(m.cpu.hyper, trapped, "{held} frames");
+        let nmi = (0x3000..0x3003).contains(&m.cpu.pc);
+        assert_eq!(nmi, held == 3, "{held} frames");
+    }
+}
+
+#[test]
+fn the_f011_reads_and_writes_images_on_the_card() {
+    let mut m = with_hypervisor(&[(0x8100, &JMP_SELF)]);
+    // A D81 at sector 100; its track 2, side 1, sector 3 is 40 + 12 on.
+    let mut card = vec![0; 512 * 2000];
+    card[512 * 152..512 * 153].fill(0xa7);
+    let slot = m
+        .media_slots()
+        .into_iter()
+        .find(|s| s.name == "SD card")
+        .unwrap();
+    insert(&mut m, slot.id, "card", card);
+    let b = &mut m.board;
+    let w = |b: &mut Board, reg: u16, v: u8| b.write(cpu(reg), v);
+    assert_eq!(b.peek(cpu(0xd6a1)), 4, "drive 0 on the card");
+    w(b, 0xd68c, 100);
+    w(b, 0xd68b, 0x03);
+    // Motor, side 1; track 2, sector 3; read.
+    w(b, 0xd080, 0x68);
+    w(b, 0xd084, 2);
+    w(b, 0xd085, 3);
+    w(b, 0xd086, 1);
+    w(b, 0xd081, 0x40);
+    assert_eq!(b.peek(0x0ffd_6c00), 0xa7);
+    assert_eq!(b.peek(cpu(0xd082)) & 0x10, 0, "found");
+    assert_eq!(b.peek(cpu(0xd083)) & 0x08, 0x08, "a disk");
+    // Write protected until bit 2.
+    b.write(0x0ffd_6c01, 0x55);
+    w(b, 0xd081, 0x84);
+    assert_eq!(b.peek(cpu(0xd082)) & 0x10, 0x10);
+    w(b, 0xd68b, 0x07);
+    w(b, 0xd081, 0x84);
+    assert_eq!(b.peek(cpu(0xd082)) & 0x10, 0);
+    b.write(0x0ffd_6c01, 0);
+    w(b, 0xd081, 0x40);
+    assert_eq!(b.peek(0x0ffd_6c01), 0x55);
+    // The rest of the buffer memory is the hypervisor's own.
+    b.write(0x0ffd_6123, 0x99);
+    assert_eq!(b.peek(0x0ffd_6123), 0x99);
 }
